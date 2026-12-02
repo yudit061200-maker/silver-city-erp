@@ -4,6 +4,7 @@ import { RecordRow, TabName } from '../types';
 import { processFileUpload } from '../utils/fileUpload';
 import { findMatchingItems } from '../utils/search';
 import { extractRackFromQrText, groupItemsByRack } from '../utils/rackQr';
+import { ISSUED_DEPARTMENTS } from '../utils/purchaseOrder';
 
 interface QrScannerInputModalProps {
   activeTab: TabName;
@@ -42,7 +43,7 @@ export const QrScannerInputModal: React.FC<QrScannerInputModalProps> = ({
     if (activeTab === 'MaterialReceive') {
       setDeptOrSupplier('Baker Hughes Indonesia');
     } else {
-      setDeptOrSupplier('Drilling Operations');
+      setDeptOrSupplier('Drilling');
     }
   }, [activeTab]);
 
@@ -570,14 +571,27 @@ export const QrScannerInputModal: React.FC<QrScannerInputModalProps> = ({
               <label className="block text-xs font-extrabold text-slate-600 uppercase tracking-wide mb-1.5">
                 {activeTab === 'MaterialReceive' ? 'Pemasok / Supplier' : 'Departemen Peminta'}
               </label>
-              <input
-                type="text"
-                value={deptOrSupplier}
-                onChange={(e) => setDeptOrSupplier(e.target.value)}
-                required
-                placeholder={activeTab === 'MaterialReceive' ? 'Nama Supplier...' : 'Nama Departemen...'}
-                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50"
-              />
+              {activeTab === 'MaterialIssued' ? (
+                <select
+                  value={(ISSUED_DEPARTMENTS as readonly string[]).includes(deptOrSupplier) ? deptOrSupplier : 'Drilling'}
+                  onChange={(e) => setDeptOrSupplier(e.target.value)}
+                  required
+                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm font-bold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 cursor-pointer"
+                >
+                  {ISSUED_DEPARTMENTS.map((dept) => (
+                    <option key={dept} value={dept}>{dept}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={deptOrSupplier}
+                  onChange={(e) => setDeptOrSupplier(e.target.value)}
+                  required
+                  placeholder={activeTab === 'MaterialReceive' ? 'Nama Supplier...' : 'Nama Departemen...'}
+                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm font-medium focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50"
+                />
+              )}
             </div>
 
             <div className="sm:col-span-2">

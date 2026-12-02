@@ -16,6 +16,13 @@ import {
 import { processFileUpload } from '../utils/fileUpload';
 import { findMatchingItems } from '../utils/search';
 import { normalizeDateStr } from '../utils/stock';
+import {
+  ISSUED_DEPARTMENTS,
+  PO_PAYMENT_STATUSES,
+  formatIdrPayment,
+  normalizeIssuedDepartment,
+  normalizePoStatus,
+} from '../utils/purchaseOrder';
 
 interface SingleRecordModalProps {
   activeTab: TabName;
@@ -95,6 +102,106 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                       <option value="Approve">Approve</option>
                       <option value="Receive">Receive</option>
                       <option value="Cancelled">Cancelled</option>
+                    </select>
+                  </div>
+                );
+              }
+
+              if (activeTab === 'PurchaseOrder' && col === 'Status') {
+                const poStatus = normalizePoStatus(val);
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      {col} Payment
+                    </label>
+                    <select
+                      value={poStatus}
+                      onChange={(e) => handleSingleFieldChange(col, e.target.value)}
+                      className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition cursor-pointer"
+                    >
+                      {PO_PAYMENT_STATUSES.map((st) => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+
+              if (activeTab === 'PurchaseOrder' && col === 'Payment') {
+                const poStatus = normalizePoStatus(editingRecord.Status);
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <div className="flex justify-between items-center gap-2">
+                      <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                        Payment (Rp)
+                      </label>
+                      {poStatus === 'No Payment Yet' ? (
+                        <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700">
+                          Kosong (No Payment Yet)
+                        </span>
+                      ) : poStatus === 'Down Payment' ? (
+                        <span className="text-[10px] font-extrabold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800">
+                          <i className="fa-solid fa-pen mr-1"></i> Input Manual DP
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
+                          <i className="fa-solid fa-check-double mr-1"></i> Auto Grand Total Form
+                        </span>
+                      )}
+                    </div>
+
+                    {poStatus === 'No Payment Yet' ? (
+                      <input
+                        type="text"
+                        value=""
+                        disabled
+                        placeholder="Kosong (ubah status ke Down Payment / Full Payment)"
+                        className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 cursor-not-allowed"
+                      />
+                    ) : poStatus === 'Full Payment' ? (
+                      <div className="w-full px-4 py-3 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-sm font-black bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
+                        <span>{formatIdrPayment(val) || 'Rp 0'}</span>
+                        <span className="text-[11px] font-semibold opacity-80">Grand Total PO</span>
+                      </div>
+                    ) : (
+                      <div className="relative flex items-center">
+                        <span className="absolute left-4 text-sm font-extrabold text-slate-400">Rp</span>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={val}
+                          onChange={(e) => handleSingleFieldChange(col, e.target.value)}
+                          placeholder="Masukkan jumlah Down Payment..."
+                          className="w-full pl-11 pr-4 py-3 border border-amber-300 dark:border-amber-700 rounded-2xl text-sm font-bold focus:ring-2 focus:ring-yellow-400 outline-none bg-amber-50/40 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 transition"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (activeTab === 'MaterialIssued' && col === 'Department') {
+                const normDept = normalizeIssuedDepartment(val);
+                const hasCustomLegacy =
+                  normDept !== '' &&
+                  !(ISSUED_DEPARTMENTS as readonly string[]).includes(normDept);
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      {col}
+                    </label>
+                    <select
+                      value={normDept || 'Drilling'}
+                      onChange={(e) => handleSingleFieldChange(col, e.target.value)}
+                      className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition cursor-pointer"
+                    >
+                      {ISSUED_DEPARTMENTS.map((dept) => (
+                        <option key={dept} value={dept}>{dept}</option>
+                      ))}
+                      {hasCustomLegacy && (
+                        <option value={normDept}>{normDept}</option>
+                      )}
                     </select>
                   </div>
                 );

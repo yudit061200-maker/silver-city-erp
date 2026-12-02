@@ -741,7 +741,10 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                                   const val = e.target.value;
                                   setPrintDocItems(prev => {
                                     const copy = [...prev];
-                                    copy[idx] = { ...copy[idx], Qty: val };
+                                    const nextQty = Number(String(val).replace(/[^0-9.-]+/g, ''));
+                                    const curUnit = Number(String(copy[idx]?.UnitPriceIDR ?? '').replace(/[^0-9.-]+/g, ''));
+                                    const nextTotal = !isNaN(nextQty) && !isNaN(curUnit) && curUnit > 0 ? Math.round(nextQty * curUnit) : copy[idx]?.TotalPriceIDR;
+                                    copy[idx] = { ...copy[idx], Qty: val, TotalPriceIDR: nextTotal };
                                     return copy;
                                   });
                                 }}
@@ -783,7 +786,10 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                                   const val = e.target.value;
                                   setPrintDocItems(prev => {
                                     const copy = [...prev];
-                                    copy[idx] = { ...copy[idx], UnitPriceIDR: val };
+                                    const curQty = Number(String(copy[idx]?.Qty ?? '').replace(/[^0-9.-]+/g, ''));
+                                    const nextUnit = Number(String(val).replace(/[^0-9.-]+/g, ''));
+                                    const nextTotal = !isNaN(curQty) && !isNaN(nextUnit) ? Math.round(curQty * nextUnit) : copy[idx]?.TotalPriceIDR;
+                                    copy[idx] = { ...copy[idx], UnitPriceIDR: val, TotalPriceIDR: nextTotal };
                                     return copy;
                                   });
                                 }}

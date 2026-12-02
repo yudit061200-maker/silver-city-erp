@@ -3,6 +3,13 @@ import { DEFAULT_COLUMN_LABELS, RecordRow, TabName, TAB_SCHEMAS } from '../types
 import { ALL_EDITABLE_MODULES, OPERATIONAL_MODULES, resolveUserPermissions } from '../utils/permissions';
 import { processFileUpload } from '../utils/fileUpload';
 import { findMatchingItems } from '../utils/search';
+import {
+  ISSUED_DEPARTMENTS,
+  PO_PAYMENT_STATUSES,
+  formatIdrPayment,
+  normalizeIssuedDepartment,
+  normalizePoStatus,
+} from '../utils/purchaseOrder';
 
 interface MultiRecordModalProps {
   activeTab: TabName;
@@ -269,6 +276,22 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                       }
 
                       if (col === 'Status') {
+                        if (activeTab === 'PurchaseOrder') {
+                          const poStatus = normalizePoStatus(val);
+                          return (
+                            <td key={`multi-cell-${col}-${cIdx}`} className="p-2 min-w-[165px]">
+                              <select
+                                value={poStatus}
+                                onChange={(e) => handleMultiRowChange(idx, col, e.target.value)}
+                                className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold outline-none cursor-pointer"
+                              >
+                                {PO_PAYMENT_STATUSES.map((st) => (
+                                  <option key={st} value={st}>{st}</option>
+                                ))}
+                              </select>
+                            </td>
+                          );
+                        }
                         return (
                           <td key={`multi-cell-${col}-${cIdx}`} className="p-2">
                             <select
@@ -281,6 +304,66 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                               <option value="Approved">Approved</option>
                               <option value="Receive">Receive</option>
                               <option value="Cancelled">Cancelled</option>
+                            </select>
+                          </td>
+                        );
+                      }
+
+                      if (activeTab === 'PurchaseOrder' && col === 'Payment') {
+                        const poStatus = normalizePoStatus(r.Status);
+                        return (
+                          <td key={`multi-cell-${col}-${cIdx}`} className="p-2 min-w-[175px]">
+                            {poStatus === 'No Payment Yet' ? (
+                              <input
+                                type="text"
+                                value=""
+                                disabled
+                                placeholder="-"
+                                className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm bg-slate-100 dark:bg-slate-800/40 text-slate-400 text-center cursor-not-allowed"
+                              />
+                            ) : poStatus === 'Full Payment' ? (
+                              <div
+                                title="Otomatis terisi sesuai Grand Total pada Form PO"
+                                className="w-full border border-emerald-200 dark:border-emerald-800 rounded-xl px-3 py-2.5 text-sm font-black bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
+                              >
+                                {formatIdrPayment(val) || 'Rp 0'}
+                              </div>
+                            ) : (
+                              <div className="relative flex items-center">
+                                <span className="absolute left-3 text-xs font-extrabold text-slate-400">Rp</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  value={val}
+                                  onChange={(e) => handleMultiRowChange(idx, col, e.target.value)}
+                                  placeholder="Jumlah DP..."
+                                  className="w-full border border-amber-300 dark:border-amber-700 rounded-xl pl-9 pr-3 py-2.5 text-sm font-bold bg-amber-50/40 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none focus:ring-1 focus:ring-yellow-400"
+                                />
+                              </div>
+                            )}
+                          </td>
+                        );
+                      }
+
+                      if (activeTab === 'MaterialIssued' && col === 'Department') {
+                        const normDept = normalizeIssuedDepartment(val);
+                        const hasCustomLegacy =
+                          normDept !== '' &&
+                          !(ISSUED_DEPARTMENTS as readonly string[]).includes(normDept);
+                        return (
+                          <td key={`multi-cell-${col}-${cIdx}`} className="p-2 min-w-[145px]">
+                            <select
+                              value={normDept || 'Drilling'}
+                              onChange={(e) => handleMultiRowChange(idx, col, e.target.value)}
+                              className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold outline-none cursor-pointer"
+                            >
+                              {ISSUED_DEPARTMENTS.map((dept) => (
+                                <option key={dept} value={dept}>{dept}</option>
+                              ))}
+                              {hasCustomLegacy && (
+                                <option value={normDept}>{normDept}</option>
+                              )}
                             </select>
                           </td>
                         );

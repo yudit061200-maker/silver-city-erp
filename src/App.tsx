@@ -25,6 +25,15 @@ import { processFileUpload } from './utils/fileUpload';
 import { processPriceUpdates, parseNumberValue, DEFAULT_EXCHANGE_RATE } from './utils/currency';
 import { matchesSearchQuery } from './utils/search';
 import { calculateIssuedStockOnHand } from './utils/stock';
+import {
+  ISSUED_DEPARTMENTS,
+  PO_PAYMENT_STATUSES,
+  calculatePoFormTotals,
+  calculatePoGrandTotalById,
+  formatIdrPayment,
+  normalizeIssuedDepartment,
+  normalizePoStatus
+} from './utils/purchaseOrder';
 import { Header } from './components/Header';
 import { DashboardView } from './components/DashboardView';
 import { SingleRecordModal } from './components/SingleRecordModal';
@@ -1241,6 +1250,7 @@ export default function App() {
       if (original.includes('Supplier')) cols.push('Supplier');
       if (original.includes('Department')) cols.push('Department');
       if (original.includes('Status')) cols.push('Status');
+      if (original.includes('Payment')) cols.push('Payment');
       if (original.includes('Priority')) cols.push('Priority');
       if (original.includes('Remark')) cols.push('Remark');
       if (original.includes('Attachment')) cols.push('Attachment');
@@ -1362,7 +1372,25 @@ export default function App() {
       const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0] || 'ID';
       setEditingOriginalRecord(editRecord);
       setEditingOriginalPrimaryKey(editRecord[primaryKey] ? String(editRecord[primaryKey]) : '');
-      setEditingRecord({ ...editRecord });
+      const clonedRecord = { ...editRecord };
+      if (activeTab === 'PurchaseOrder') {
+        const poStatus = normalizePoStatus(clonedRecord.Status);
+        clonedRecord.Status = poStatus;
+        if (poStatus === 'No Payment Yet') {
+          clonedRecord.Payment = '';
+        } else if (poStatus === 'Full Payment') {
+          clonedRecord.Payment = calculatePoGrandTotalById(
+            String(clonedRecord.POID || ''),
+            latestStoreRef.current.purchaseOrders,
+            savedDocHeaders,
+            clonedRecord,
+            latestStoreRef.current.items
+          );
+        }
+      } else if (activeTab === 'MaterialIssued') {
+        clonedRecord.Department = normalizeIssuedDepartment(clonedRecord.Department) || 'Drilling';
+      }
+      setEditingRecord(clonedRecord);
       setEditingRowIndex(index !== undefined ? index : null);
     } else {
       setEditingOriginalRecord(null);
@@ -1377,6 +1405,9 @@ export default function App() {
         if (col === primaryKey) newObj[col] = nextId;
         else if (col === 'Date') newObj[col] = new Date().toISOString().split('T')[0];
         else if (col === 'Status' && activeTab === 'MaterialRequest') newObj[col] = 'Pending';
+        else if (col === 'Status' && activeTab === 'PurchaseOrder') newObj[col] = 'No Payment Yet';
+        else if (col === 'Payment' && activeTab === 'PurchaseOrder') newObj[col] = '';
+        else if (col === 'Department' && activeTab === 'MaterialIssued') newObj[col] = 'Drilling';
         else if (col === 'Priority' && activeTab === 'MaterialRequest') newObj[col] = 'Normal';
         else if (col === 'UpdatedBy') newObj[col] = stamp.UpdatedBy;
         else if (col === 'Permissions') return;
@@ -1419,7 +1450,8 @@ export default function App() {
       ? columnKeyOrObject
       : { [String(columnKeyOrObject)]: newValue };
 
-    let row = { ...currentData[targetIdx], ...updates };
+    const prevRow = currentData[targetIdx];
+    let row = { ...prevRow, ...updates };
 
     if ('ItemID' in updates) {
       const itemVal = updates['ItemID'];
@@ -1447,6 +1479,90 @@ export default function App() {
     Object.assign(row, getEditorStamp());
 
     currentData[targetIdx] = row;
+
+    if (activeTab === 'PurchaseOrder') {
+      const poidStr = String(row.POID || '').trim();
+      const lowerPoid = poidStr.toLowerCase();
+      const prevStatus = normalizePoStatus(prevRow.Status);
+      const nextStatus = 'Status' in updates ? normalizePoStatus(updates.Status) : prevStatus;
+
+      if ('Status' in updates) {
+        row.Status = nextStatus;
+        if (nextStatus === 'No Payment Yet') {
+          row.Payment = '';
+        } else if (nextStatus === 'Full Payment') {
+          row.Payment = calculatePoGrandTotalById(
+            poidStr,
+            currentData,
+            savedDocHeaders,
+            row,
+            latestStoreRef.current.items
+          );
+        } else if (nextStatus === 'Down Payment') {
+          row.Payment = prevStatus === 'Down Payment' ? (prevRow.Payment ?? '') : '';
+        }
+        currentData[targetIdx] = row;
+
+        if (poidStr) {
+          currentData.forEach((r, idx) => {
+            if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+              currentData[idx] = {
+                ...currentData[idx],
+                Status: row.Status,
+                Payment: row.Payment
+              };
+            }
+          });
+        }
+      } else if ('Payment' in updates) {
+        if (nextStatus === 'Down Payment') {
+          if (poidStr) {
+            currentData.forEach((r, idx) => {
+              if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+                currentData[idx] = {
+                  ...currentData[idx],
+                  Status: 'Down Payment',
+                  Payment: row.Payment
+                };
+              }
+            });
+          }
+        } else if (nextStatus === 'No Payment Yet') {
+          row.Payment = '';
+          currentData[targetIdx] = row;
+        }
+      } else if (
+        'Qty' in updates ||
+        'UnitPriceIDR' in updates ||
+        'UnitPriceUSD' in updates ||
+        'ItemID' in updates ||
+        'ItemName' in updates ||
+        'POID' in updates
+      ) {
+        if (nextStatus === 'Full Payment') {
+          const recalcGrandTotal = calculatePoGrandTotalById(
+            poidStr,
+            currentData,
+            savedDocHeaders,
+            row,
+            latestStoreRef.current.items
+          );
+          row.Payment = recalcGrandTotal;
+          currentData[targetIdx] = row;
+          if (poidStr) {
+            currentData.forEach((r, idx) => {
+              if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+                currentData[idx] = {
+                  ...currentData[idx],
+                  Status: 'Full Payment',
+                  Payment: recalcGrandTotal
+                };
+              }
+            });
+          }
+        }
+      }
+    }
 
     const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0];
     const primaryVal = primaryKey && row[primaryKey] ? String(row[primaryKey]).trim() : '';
@@ -1486,7 +1602,8 @@ export default function App() {
       'EditableTabs' in updates ||
       'Attachment' in updates ||
       'Photo' in updates ||
-      'Date' in updates;
+      'Date' in updates ||
+      ('Department' in updates && activeTab === 'MaterialIssued');
     updateDataForTab(activeTab, currentData, isDiscreteSelect ? undefined : { debounceMs: 400 });
   };
 
@@ -1662,6 +1779,18 @@ export default function App() {
           const summary = getPermissionSummary(resolveUserPermissions(row), String(row.Username ?? row.username ?? ''));
           return `"${summary.label.replace(/"/g, '""')}"`;
         }
+        if (activeTab === 'PurchaseOrder' && c === 'Status') {
+          return `"${normalizePoStatus(row[c]).replace(/"/g, '""')}"`;
+        }
+        if (activeTab === 'PurchaseOrder' && c === 'Payment') {
+          const poStatus = normalizePoStatus(row.Status);
+          if (poStatus === 'No Payment Yet') return '""';
+          if (poStatus === 'Full Payment') {
+            const grandTotal = calculatePoGrandTotalById(String(row.POID || ''), data, savedDocHeaders, row, items);
+            return `"${String(grandTotal).replace(/"/g, '""')}"`;
+          }
+          return `"${String(row[c] ?? '').replace(/"/g, '""')}"`;
+        }
         return `"${String(row[c] || '').replace(/"/g, '""')}"`;
       }).join(',')
     );
@@ -1705,6 +1834,53 @@ export default function App() {
       }
 
       updated = processPriceUpdates(updates, updated);
+
+      if (activeTab === 'PurchaseOrder') {
+        const prevStatus = normalizePoStatus(prev.Status);
+        const nextStatus = 'Status' in updates ? normalizePoStatus(updates.Status) : prevStatus;
+        const poidStr = String(updated.POID || '').trim();
+
+        const buildSimulatedPoList = () => {
+          const existingList = latestStoreRef.current.purchaseOrders;
+          if (editingOriginalRecord) {
+            const origIdx = existingList.indexOf(editingOriginalRecord);
+            if (origIdx >= 0) {
+              return existingList.map((r, i) => (i === origIdx ? updated : r));
+            }
+          }
+          return [updated, ...existingList];
+        };
+
+        if ('Status' in updates) {
+          updated.Status = nextStatus;
+          if (nextStatus === 'No Payment Yet') {
+            updated.Payment = '';
+          } else if (nextStatus === 'Full Payment') {
+            updated.Payment = calculatePoGrandTotalById(
+              poidStr,
+              buildSimulatedPoList(),
+              savedDocHeaders,
+              updated,
+              items
+            );
+          } else if (nextStatus === 'Down Payment') {
+            updated.Payment = prevStatus === 'Down Payment' ? (prev.Payment ?? '') : '';
+          }
+        } else if (
+          nextStatus === 'Full Payment' &&
+          ('Qty' in updates || 'UnitPriceIDR' in updates || 'UnitPriceUSD' in updates || 'ItemID' in updates || 'ItemName' in updates || 'POID' in updates)
+        ) {
+          updated.Payment = calculatePoGrandTotalById(
+            poidStr,
+            buildSimulatedPoList(),
+            savedDocHeaders,
+            updated,
+            items
+          );
+        } else if (nextStatus === 'No Payment Yet') {
+          updated.Payment = '';
+        }
+      }
 
       return updated;
     });
@@ -1777,6 +1953,35 @@ export default function App() {
       currentData.unshift(recordToSave);
     }
 
+    if (activeTab === 'PurchaseOrder') {
+      const poStatus = normalizePoStatus(recordToSave.Status);
+      const poidStr = String(recordToSave.POID || '').trim();
+      const lowerPoid = poidStr.toLowerCase();
+      recordToSave.Status = poStatus;
+      if (poStatus === 'No Payment Yet') {
+        recordToSave.Payment = '';
+      } else if (poStatus === 'Full Payment') {
+        recordToSave.Payment = calculatePoGrandTotalById(
+          poidStr,
+          currentData,
+          savedDocHeaders,
+          recordToSave,
+          latestStoreRef.current.items
+        );
+      }
+      if (poidStr) {
+        currentData.forEach((r, idx) => {
+          if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+            currentData[idx] = {
+              ...currentData[idx],
+              Status: recordToSave.Status,
+              Payment: recordToSave.Payment
+            };
+          }
+        });
+      }
+    }
+
     if (primaryKey && recordToSave[primaryKey]) {
       const attachVal = recordToSave.Attachment || '';
       const attachNameVal = recordToSave.AttachmentName || '';
@@ -1814,6 +2019,9 @@ export default function App() {
     schema.forEach(col => {
       if (col === primaryKey && nextId) newRow[col] = nextId;
       else if (col === 'Date') newRow[col] = new Date().toISOString().split('T')[0];
+      else if (col === 'Status' && activeTab === 'PurchaseOrder') newRow[col] = 'No Payment Yet';
+      else if (col === 'Payment' && activeTab === 'PurchaseOrder') newRow[col] = '';
+      else if (col === 'Department' && activeTab === 'MaterialIssued') newRow[col] = 'Drilling';
       else if (col === 'Priority') newRow[col] = 'Normal';
       else if (col === 'UpdatedBy') newRow[col] = stamp.UpdatedBy;
       else if (col === 'Permissions') return;
@@ -1842,11 +2050,22 @@ export default function App() {
       const firstRowDate = prev.length > 0 && prev[0].Date !== undefined && String(prev[0].Date).trim() !== ''
         ? String(prev[0].Date)
         : today;
+      const firstRowPoStatus =
+        activeTab === 'PurchaseOrder' && prev.length > 0
+          ? normalizePoStatus(prev[0].Status)
+          : 'No Payment Yet';
+      const firstRowPoPayment =
+        activeTab === 'PurchaseOrder' && prev.length > 0
+          ? (firstRowPoStatus === 'No Payment Yet' ? '' : (prev[0].Payment ?? ''))
+          : '';
 
       const newRow: RecordRow = {};
       schema.forEach(col => {
         if (col === primaryKey && currentId) newRow[col] = currentId;
         else if (col === 'Date') newRow[col] = firstRowDate;
+        else if (col === 'Status' && activeTab === 'PurchaseOrder') newRow[col] = firstRowPoStatus;
+        else if (col === 'Payment' && activeTab === 'PurchaseOrder') newRow[col] = firstRowPoPayment;
+        else if (col === 'Department' && activeTab === 'MaterialIssued') newRow[col] = 'Drilling';
         else if (col === 'Priority') newRow[col] = 'Normal';
         else if (col === 'UpdatedBy') newRow[col] = stamp.UpdatedBy;
         else if (col === 'Permissions') return;
@@ -1865,8 +2084,9 @@ export default function App() {
     setMultiRows(prev => {
       const copy = [...prev];
       const prevFirstDate = prev[0]?.Date ?? '';
+      const prevRow = copy[index] || {};
       const updates = typeof fieldOrObj === 'object' && fieldOrObj !== null ? fieldOrObj : { [String(fieldOrObj)]: val };
-      let row = { ...copy[index], ...updates };
+      let row = { ...prevRow, ...updates };
 
       if ('ItemID' in updates) {
         const itemVal = updates['ItemID'];
@@ -1882,6 +2102,66 @@ export default function App() {
       row = processPriceUpdates(updates, row);
 
       copy[index] = row;
+
+      if (activeTab === 'PurchaseOrder') {
+        const poidStr = String(row.POID || '').trim();
+        const lowerPoid = poidStr.toLowerCase();
+        const prevStatus = normalizePoStatus(prevRow.Status);
+        const nextStatus = 'Status' in updates ? normalizePoStatus(updates.Status) : prevStatus;
+        const combinedPoPool = [...copy, ...latestStoreRef.current.purchaseOrders];
+
+        if ('Status' in updates) {
+          row.Status = nextStatus;
+          if (nextStatus === 'No Payment Yet') {
+            row.Payment = '';
+          } else if (nextStatus === 'Full Payment') {
+            row.Payment = calculatePoGrandTotalById(poidStr, combinedPoPool, savedDocHeaders, row, items);
+          } else if (nextStatus === 'Down Payment') {
+            row.Payment = prevStatus === 'Down Payment' ? (prevRow.Payment ?? '') : '';
+          }
+          copy[index] = row;
+          if (poidStr) {
+            copy.forEach((r, idx) => {
+              if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+                copy[idx] = { ...copy[idx], Status: row.Status, Payment: row.Payment };
+              }
+            });
+          }
+        } else if ('Payment' in updates) {
+          if (nextStatus === 'Down Payment') {
+            if (poidStr) {
+              copy.forEach((r, idx) => {
+                if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+                  copy[idx] = { ...copy[idx], Status: 'Down Payment', Payment: row.Payment };
+                }
+              });
+            }
+          } else if (nextStatus === 'No Payment Yet') {
+            row.Payment = '';
+            copy[index] = row;
+          }
+        } else if (
+          'Qty' in updates ||
+          'UnitPriceIDR' in updates ||
+          'UnitPriceUSD' in updates ||
+          'ItemID' in updates ||
+          'ItemName' in updates ||
+          'POID' in updates
+        ) {
+          if (nextStatus === 'Full Payment') {
+            const recalcGrandTotal = calculatePoGrandTotalById(poidStr, combinedPoPool, savedDocHeaders, row, items);
+            row.Payment = recalcGrandTotal;
+            copy[index] = row;
+            if (poidStr) {
+              copy.forEach((r, idx) => {
+                if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+                  copy[idx] = { ...copy[idx], Status: 'Full Payment', Payment: recalcGrandTotal };
+                }
+              });
+            }
+          }
+        }
+      }
 
       // When changing Date on the first row, sync subsequent rows to follow the first row's date
       if (index === 0 && 'Date' in updates) {
@@ -1938,6 +2218,14 @@ export default function App() {
     const processedRows = validRows.map((r) => {
       const copy: RecordRow = { ...r, ...stamp };
       delete copy.Permissions;
+      if (activeTab === 'PurchaseOrder') {
+        copy.Status = normalizePoStatus(copy.Status);
+        if (copy.Status === 'No Payment Yet') {
+          copy.Payment = '';
+        }
+      } else if (activeTab === 'MaterialIssued') {
+        copy.Department = normalizeIssuedDepartment(copy.Department) || 'Drilling';
+      }
       if (activeTab === 'Users' && isSuperAdmin(String(copy.Username ?? copy.username ?? ''))) {
         Object.assign(copy, buildPermissionFields('full_edit', [...ALL_EDITABLE_MODULES]));
       }
@@ -1945,6 +2233,27 @@ export default function App() {
     });
 
     const combined = [...processedRows, ...currentData];
+    if (activeTab === 'PurchaseOrder') {
+      const touchedPoids = new Set(
+        processedRows.map(r => String(r.POID || '').trim().toLowerCase()).filter(Boolean)
+      );
+      touchedPoids.forEach(lowerPoid => {
+        const sample = processedRows.find(r => String(r.POID || '').trim().toLowerCase() === lowerPoid);
+        if (!sample) return;
+        const poStatus = normalizePoStatus(sample.Status);
+        const poPayment =
+          poStatus === 'No Payment Yet'
+            ? ''
+            : poStatus === 'Full Payment'
+            ? calculatePoGrandTotalById(String(sample.POID || ''), combined, savedDocHeaders, sample, items)
+            : (sample.Payment ?? '');
+        combined.forEach((row, idx) => {
+          if (String(row.POID || '').trim().toLowerCase() === lowerPoid) {
+            combined[idx] = { ...combined[idx], Status: poStatus, Payment: poPayment };
+          }
+        });
+      });
+    }
     const syncedCombined = syncAttachmentsForTab(activeTab, combined);
     updateDataForTab(activeTab, syncedCombined);
     setIsMultiModalOpen(false);
@@ -2092,7 +2401,7 @@ export default function App() {
       newRecord.Supplier = deptOrSupplier || 'Baker Hughes Indonesia';
     } else {
       newRecord.IssueID = newDocId;
-      newRecord.Department = deptOrSupplier || 'Drilling Operations';
+      newRecord.Department = deptOrSupplier || 'Drilling';
     }
 
     const syncedData = syncAttachmentsForTab(activeTab, [newRecord, ...currentData]);
@@ -2297,7 +2606,7 @@ export default function App() {
       const otherRecords = currentData.filter(r => String(r[primaryKey]) !== String(printDocId));
       const firstMatched = existingIdx >= 0 ? currentData[existingIdx] : undefined;
 
-      const updatedDocRecords = validDocItems.map(item => ({
+      const updatedDocRecords: RecordRow[] = validDocItems.map(item => ({
         ...(firstMatched || {}),
         ...item,
         [primaryKey]: effectiveDocId,
@@ -2309,6 +2618,20 @@ export default function App() {
         Remark: item.Remark || printDocHeader.Remark || firstMatched?.Remark || '',
         ...stamp
       }));
+
+      if (activeTab === 'PurchaseOrder') {
+        const poStatus = normalizePoStatus(firstMatched?.Status);
+        const poPayment =
+          poStatus === 'No Payment Yet'
+            ? ''
+            : poStatus === 'Full Payment'
+            ? calculatePoFormTotals(updatedDocRecords, stampedHeader, items).grandTotal
+            : (firstMatched?.Payment ?? '');
+        updatedDocRecords.forEach((rec) => {
+          rec.Status = poStatus;
+          rec.Payment = poPayment;
+        });
+      }
 
       if (existingIdx >= 0) {
         const insertAt = Math.min(existingIdx, otherRecords.length);
@@ -2322,9 +2645,14 @@ export default function App() {
         updateDataForTab(activeTab, [...updatedDocRecords, ...otherRecords]);
       }
     } else {
+      const matchedForHeaderOnly = currentData.filter(r => String(r[primaryKey]) === String(printDocId));
+      const poFullGrandTotal =
+        activeTab === 'PurchaseOrder'
+          ? calculatePoFormTotals(matchedForHeaderOnly, stampedHeader, items).grandTotal
+          : 0;
       const updatedData = currentData.map(r => {
         if (String(r[primaryKey]) === String(printDocId)) {
-          return {
+          const nextRow: RecordRow = {
             ...r,
             [primaryKey]: effectiveDocId,
             Date: printDocHeader.Date || r.Date,
@@ -2333,6 +2661,13 @@ export default function App() {
             Remark: printDocHeader.Remark || r.Remark,
             ...stamp
           };
+          if (activeTab === 'PurchaseOrder') {
+            const poStatus = normalizePoStatus(r.Status);
+            nextRow.Status = poStatus;
+            if (poStatus === 'No Payment Yet') nextRow.Payment = '';
+            else if (poStatus === 'Full Payment') nextRow.Payment = poFullGrandTotal;
+          }
+          return nextRow;
         }
         return r;
       });
@@ -3060,17 +3395,19 @@ export default function App() {
                             const primaryKeyCol = (TAB_SCHEMAS[activeTab] || [])[0];
                             const primaryVal = row[primaryKeyCol] || `#${globalIdx}`;
                             const itemName = row.ItemName || row.Fullname || row.Username || primaryVal;
-                            const statusVal = row.Status;
+                            const statusVal = activeTab === 'PurchaseOrder' ? normalizePoStatus(row.Status) : row.Status;
 
                             let statusClass = 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
-                            if (statusVal === 'In Stock' || statusVal === 'Approve' || statusVal === 'Approved' || statusVal === 'Receive' || statusVal === 'Active') {
+                            if (statusVal === 'In Stock' || statusVal === 'Approve' || statusVal === 'Approved' || statusVal === 'Receive' || statusVal === 'Active' || statusVal === 'Full Payment') {
                               statusClass = 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800 font-bold';
                             } else if (statusVal === 'Need Order') {
                               statusClass = 'bg-rose-100 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800 font-black';
-                            } else if (statusVal === 'Low Stock' || statusVal === 'Pending' || statusVal === 'Urgent') {
+                            } else if (statusVal === 'Low Stock' || statusVal === 'Pending' || statusVal === 'Urgent' || statusVal === 'Down Payment') {
                               statusClass = 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800 font-bold';
                             } else if (statusVal === 'Cancelled' || statusVal === 'Inactive') {
                               statusClass = 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800 font-bold';
+                            } else if (statusVal === 'No Payment Yet') {
+                              statusClass = 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 font-bold';
                             }
 
                             return (
@@ -3165,6 +3502,8 @@ export default function App() {
                                 <div className={`grid grid-cols-2 sm:grid-cols-3 ${activeTab === 'Inventory' ? 'lg:grid-cols-3 md:min-w-[340px]' : 'lg:grid-cols-4 md:min-w-[320px]'} gap-2 text-xs bg-slate-50/80 dark:bg-slate-800/40 p-3 rounded-2xl border border-slate-100 dark:border-slate-800`}>
                                   {(activeTab === 'Inventory'
                                     ? ['CurrentStock', 'LastStock', 'StockIn', 'StockOut', 'MinStock', 'UoM']
+                                    : activeTab === 'PurchaseOrder'
+                                    ? ['Date', 'Qty', 'Supplier', 'Payment']
                                     : getDisplayColumns()
                                         .filter(col => col !== primaryKeyCol && col !== 'ItemName' && col !== 'Status' && col !== 'Photo' && col !== 'Location' && col !== 'UpdatedBy')
                                         .slice(0, 4)
@@ -3176,6 +3515,23 @@ export default function App() {
                                     if (col.includes('USD') && typeof v === 'number') v = `$${v.toLocaleString('en-US')}`;
                                     if (col.includes('IDR') && typeof v === 'number') v = `Rp ${v.toLocaleString('id-ID')}`;
                                     if (col === 'CurrentStock' && typeof v === 'number') v = v.toLocaleString('id-ID');
+                                    if (activeTab === 'PurchaseOrder' && col === 'Payment') {
+                                      const poStatus = normalizePoStatus(row.Status);
+                                      if (poStatus === 'No Payment Yet') {
+                                        v = '-';
+                                      } else if (poStatus === 'Full Payment') {
+                                        const grandTotal = calculatePoGrandTotalById(
+                                          String(row.POID || ''),
+                                          purchaseOrders,
+                                          savedDocHeaders,
+                                          row,
+                                          items
+                                        );
+                                        v = formatIdrPayment(grandTotal) || 'Rp 0';
+                                      } else {
+                                        v = formatIdrPayment(row.Payment) || '-';
+                                      }
+                                    }
 
                                     if (col === 'Permissions') {
                                       const perms = resolveUserPermissions(row);
@@ -3532,21 +3888,54 @@ export default function App() {
                                       }
 
                                       if (isReadOnlyTab || isComputedCol) {
-                                        if (col === 'Status' && val) {
+                                        if (col === 'Status' && (val || activeTab === 'PurchaseOrder')) {
+                                          const displayStatus = activeTab === 'PurchaseOrder' ? normalizePoStatus(val) : val;
                                           let statusClass = 'bg-slate-100 text-slate-700 border-slate-200';
-                                          if (val === 'In Stock' || val === 'Approve' || val === 'Approved' || val === 'Receive') {
+                                          if (displayStatus === 'In Stock' || displayStatus === 'Approve' || displayStatus === 'Approved' || displayStatus === 'Receive' || displayStatus === 'Full Payment') {
                                             statusClass = 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold';
-                                          } else if (val === 'Need Order') {
+                                          } else if (displayStatus === 'Need Order') {
                                             statusClass = 'bg-rose-100 text-rose-800 border-rose-300 font-black animate-pulse shadow-xs';
-                                          } else if (val === 'Low Stock' || val === 'Pending') {
+                                          } else if (displayStatus === 'Low Stock' || displayStatus === 'Pending' || displayStatus === 'Down Payment') {
                                             statusClass = 'bg-amber-50 text-amber-700 border-amber-200 font-bold';
-                                          } else if (val === 'Cancelled') {
+                                          } else if (displayStatus === 'Cancelled') {
                                             statusClass = 'bg-rose-50 text-rose-700 border-rose-200 font-bold';
+                                          } else if (displayStatus === 'No Payment Yet') {
+                                            statusClass = 'bg-slate-100 text-slate-600 border-slate-300 font-bold';
                                           }
                                           return (
-                                            <td key={col} className="p-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[120px]">
+                                            <td key={col} className="p-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[135px]">
                                               <span className={`px-2.5 py-1 rounded-lg text-[10px] border ${statusClass}`}>
-                                                {val}
+                                                {displayStatus}
+                                              </span>
+                                            </td>
+                                          );
+                                        }
+
+                                        if (activeTab === 'PurchaseOrder' && col === 'Payment') {
+                                          const poStatus = normalizePoStatus(row.Status);
+                                          if (poStatus === 'No Payment Yet') {
+                                            return (
+                                              <td key={col} className="p-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[140px]">
+                                                <span className="text-xs text-slate-400 font-semibold">-</span>
+                                              </td>
+                                            );
+                                          }
+                                          const displayPay =
+                                            poStatus === 'Full Payment'
+                                              ? formatIdrPayment(
+                                                  calculatePoGrandTotalById(String(row.POID || ''), purchaseOrders, savedDocHeaders, row, items)
+                                                ) || 'Rp 0'
+                                              : formatIdrPayment(val) || '-';
+                                          return (
+                                            <td key={col} className="p-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[145px]">
+                                              <span
+                                                className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-extrabold border ${
+                                                  poStatus === 'Full Payment'
+                                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                                    : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                                }`}
+                                              >
+                                                {displayPay}
                                               </span>
                                             </td>
                                           );
@@ -3771,6 +4160,30 @@ export default function App() {
                                       }
 
                                       if (col === 'Status') {
+                                        if (activeTab === 'PurchaseOrder') {
+                                          const poStatus = normalizePoStatus(val);
+                                          const selectTone =
+                                            poStatus === 'Full Payment'
+                                              ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                              : poStatus === 'Down Payment'
+                                              ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200';
+                                          return (
+                                            <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[155px]">
+                                              <select
+                                                value={poStatus}
+                                                onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
+                                                className={`border focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 rounded-lg px-2 py-1 text-xs font-bold outline-none transition cursor-pointer min-w-[140px] ${selectTone}`}
+                                              >
+                                                {PO_PAYMENT_STATUSES.map((st) => (
+                                                  <option key={st} value={st} className="dark:bg-slate-800 text-slate-800 dark:text-slate-100">
+                                                    {st}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            </td>
+                                          );
+                                        }
                                         return (
                                           <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[120px]">
                                             <select
@@ -3778,7 +4191,7 @@ export default function App() {
                                               onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
                                               className="bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none transition cursor-pointer min-w-[100px]"
                                             >
-                                              {activeTab === 'MaterialRequest' || activeTab === 'PurchaseOrder' ? (
+                                              {activeTab === 'MaterialRequest' ? (
                                                 <>
                                                   <option value="Pending" className="dark:bg-slate-800">Pending</option>
                                                   <option value="Approve" className="dark:bg-slate-800">Approve</option>
@@ -3797,6 +4210,59 @@ export default function App() {
                                                 </>
                                               )}
                                             </select>
+                                          </td>
+                                        );
+                                      }
+
+                                      if (activeTab === 'PurchaseOrder' && col === 'Payment') {
+                                        const poStatus = normalizePoStatus(row.Status);
+                                        if (poStatus === 'No Payment Yet') {
+                                          return (
+                                            <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[155px]">
+                                              <span className="text-xs text-slate-400 dark:text-slate-600 font-semibold px-2 select-none" title="Kosong karena status No Payment Yet">
+                                                -
+                                              </span>
+                                            </td>
+                                          );
+                                        }
+                                        if (poStatus === 'Full Payment') {
+                                          const grandTotal = calculatePoGrandTotalById(
+                                            String(row.POID || ''),
+                                            purchaseOrders,
+                                            savedDocHeaders,
+                                            row,
+                                            items
+                                          );
+                                          return (
+                                            <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[165px]">
+                                              <span
+                                                title="Otomatis terisi sesuai Grand Total pada Form PO"
+                                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-black bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                                              >
+                                                <i className="fa-solid fa-check-double text-[10px]"></i>
+                                                {formatIdrPayment(grandTotal) || 'Rp 0'}
+                                              </span>
+                                            </td>
+                                          );
+                                        }
+                                        return (
+                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[165px]">
+                                            <div className="relative flex items-center">
+                                              <span className="absolute left-2 text-[11px] font-extrabold text-amber-600 dark:text-amber-400 pointer-events-none">
+                                                Rp
+                                              </span>
+                                              <input
+                                                type="number"
+                                                step="any"
+                                                min="0"
+                                                value={val}
+                                                onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
+                                                onBlur={() => flushPendingSync()}
+                                                onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+                                                placeholder="Isi jumlah DP..."
+                                                className="bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-50 dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 border border-amber-200 dark:border-amber-800 focus:border-yellow-400 rounded-lg pl-7 pr-2 py-1 w-full min-w-[130px] text-xs font-bold text-slate-800 dark:text-slate-100 outline-none transition"
+                                              />
+                                            </div>
                                           </td>
                                         );
                                       }
@@ -3882,6 +4348,35 @@ export default function App() {
                                       }
 
                                       if (col === 'Department') {
+                                        if (activeTab === 'MaterialIssued') {
+                                          const normDept = normalizeIssuedDepartment(val);
+                                          const hasCustomLegacy =
+                                            normDept !== '' &&
+                                            !(ISSUED_DEPARTMENTS as readonly string[]).includes(normDept);
+                                          return (
+                                            <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[140px]">
+                                              <select
+                                                value={normDept}
+                                                onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
+                                                className="bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none transition cursor-pointer min-w-[115px] w-full"
+                                              >
+                                                {!normDept && (
+                                                  <option value="" className="dark:bg-slate-800">-- Pilih --</option>
+                                                )}
+                                                {ISSUED_DEPARTMENTS.map((dept) => (
+                                                  <option key={dept} value={dept} className="dark:bg-slate-800">
+                                                    {dept}
+                                                  </option>
+                                                ))}
+                                                {hasCustomLegacy && (
+                                                  <option value={normDept} className="dark:bg-slate-800">
+                                                    {normDept}
+                                                  </option>
+                                                )}
+                                              </select>
+                                            </td>
+                                          );
+                                        }
                                         return (
                                           <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[140px]">
                                             <input
@@ -4325,6 +4820,10 @@ export default function App() {
       </datalist>
 
       <datalist id="departments-datalist">
+        <option value="Drilling" />
+        <option value="Mechanic" />
+        <option value="Electric" />
+        <option value="Welder" />
         <option value="Operations" />
         <option value="Maintenance" />
         <option value="HSE" />
