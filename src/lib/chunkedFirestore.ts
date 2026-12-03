@@ -26,7 +26,7 @@ const MEDIA_EXTRACT_MIN_CHARS = 2048;
 const MAX_MEDIA_DOC_CHARS = 800_000;
 
 const FIRESTORE_WRITE_TIMEOUT_MS = 4500;
-const QUOTA_RETRY_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes; resets immediately if user clicks retry
+const QUOTA_RETRY_COOLDOWN_MS = 60 * 1000; // 1 minute cooldown between automatic probe attempts
 const QUOTA_STORAGE_KEY = 'sc_firestore_quota_blocked_until';
 
 export const FIRESTORE_DATABASE_UPGRADE_URL =
@@ -79,8 +79,8 @@ function readPersistedQuotaUntil(): number {
   return 0;
 }
 
-function persistQuotaCooldown(): void {
-  const until = Date.now() + QUOTA_RETRY_COOLDOWN_MS;
+function persistQuotaCooldown(cooldownMs = QUOTA_RETRY_COOLDOWN_MS): void {
+  const until = Date.now() + cooldownMs;
   firestoreQuotaExceeded = true;
   quotaExceededAt = Date.now();
   try {
@@ -89,6 +89,31 @@ function persistQuotaCooldown(): void {
     }
   } catch {
     // Ignore storage errors
+  }
+}
+
+/**
+ * Computes the timestamp (ms) of the next 00:00 America/Los_Angeles (Pacific Time),
+ * which is when Google Cloud Firestore daily free-tier quotas reset.
+ */
+export function getNextFirestoreQuotaResetMs(nowMs = Date.now()): number {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const parts = fmt.formatToParts(new Date(nowMs));
+    const hh = Number(parts.find((p) => p.type === 'hour')?.value || '0') % 24;
+    const mm = Number(parts.find((p) => p.type === 'minute')?.value || '0');
+    const ss = Number(parts.find((p) => p.type === 'second')?.value || '0');
+    const elapsedSecToday = hh * 3600 + mm * 60 + ss;
+    const remainingSec = Math.max(60, 86_400 - elapsedSecToday);
+    return nowMs + remainingSec * 1000;
+  } catch {
+    return nowMs + 60 * 60 * 1000;
   }
 }
 
@@ -127,6 +152,59 @@ export function resetFirestoreQuotaFlag(): void {
   }
 }
 
+export async function probeFirestoreRecovery(
+  force = false
+): Promise<{ writable: boolean; reason?: string; checkedAt?: number }> {
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch(
+        force ? '/api/firestore/write-status?force=1' : '/api/firestore/write-status',
+        { cache: 'no-store' }
+      );
+      if (res.ok) {
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const data = await res.json();
+          if (data && data.writable === false) {
+            lastWritableVerifiedAt = 0;
+            if (data.reason === 'resource-exhausted') {
+              persistQuotaCooldown();
+            }
+            return {
+              writable: false,
+              reason: data.reason || 'resource-exhausted',
+              checkedAt: Number(data.checkedAt) || Date.now(),
+            };
+          }
+          resetFirestoreQuotaFlag();
+          lastWritableVerifiedAt = Date.now();
+          return { writable: true, checkedAt: Number(data?.checkedAt) || Date.now() };
+        }
+      }
+    } catch {
+      // Fall through to direct SDK probe below
+    }
+  }
+
+  // Fallback direct SDK probe when backend route is unavailable
+  try {
+    await withWriteTimeout(
+      setDoc(doc(db, 'erp', '_quota_probe'), { ts: Date.now() }),
+      'erp/_quota_probe'
+    );
+    resetFirestoreQuotaFlag();
+    lastWritableVerifiedAt = Date.now();
+    return { writable: true, checkedAt: Date.now() };
+  } catch (err) {
+    lastWritableVerifiedAt = 0;
+    if (isQuotaExceededError(err)) {
+      persistQuotaCooldown();
+      return { writable: false, reason: 'resource-exhausted', checkedAt: Date.now() };
+    }
+    return { writable: false, reason: 'network-error', checkedAt: Date.now() };
+  }
+}
+
 export async function checkFirestoreWritable(force = false): Promise<boolean> {
   if (!force && isFirestoreQuotaExceeded()) {
     return false;
@@ -134,26 +212,8 @@ export async function checkFirestoreWritable(force = false): Promise<boolean> {
   if (!force && lastWritableVerifiedAt > 0 && Date.now() - lastWritableVerifiedAt < 60_000) {
     return true;
   }
-  if (typeof fetch === 'undefined') {
-    return true;
-  }
-  try {
-    const res = await fetch(
-      force ? '/api/firestore/write-status?force=1' : '/api/firestore/write-status',
-      { cache: 'no-store' }
-    );
-    if (!res.ok) return true;
-    const data = await res.json();
-    if (data && data.writable === false) {
-      lastWritableVerifiedAt = 0;
-      persistQuotaCooldown();
-      return false;
-    }
-    lastWritableVerifiedAt = Date.now();
-    return true;
-  } catch {
-    return true;
-  }
+  const result = await probeFirestoreRecovery(force);
+  return result.writable;
 }
 
 export function isQuotaExceededError(err: unknown): boolean {
@@ -164,8 +224,11 @@ export function isQuotaExceededError(err: unknown): boolean {
   return (
     code === 'resource-exhausted' ||
     msg.includes('resource-exhausted') ||
+    msg.includes('resource_exhausted') ||
     msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
     msg.includes('daily write units') ||
+    msg.includes('daily read units') ||
     msg.includes('firestore write timed out')
   );
 }
@@ -928,6 +991,12 @@ export async function fetchFullStoreFromFirestore(): Promise<any | null> {
     try {
       mainSnap = await getDocFromServer(doc(db, 'erp', 'main_store'));
     } catch (serverErr: any) {
+      if (isQuotaExceededError(serverErr)) {
+        persistQuotaCooldown();
+        throw new FirestoreQuotaError(
+          serverErr instanceof Error ? serverErr.message : String(serverErr)
+        );
+      }
       if (
         serverErr instanceof Error &&
         serverErr.message.includes('the client is offline')
@@ -940,6 +1009,10 @@ export async function fetchFullStoreFromFirestore(): Promise<any | null> {
     const rawData = mainSnap.data();
     return await loadChunkedFirestore(rawData);
   } catch (err) {
+    if (isQuotaExceededError(err)) {
+      persistQuotaCooldown();
+      throw new FirestoreQuotaError(err instanceof Error ? err.message : String(err));
+    }
     console.warn('Failed to fetch full store from Firestore:', err);
     return null;
   }

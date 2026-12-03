@@ -83,6 +83,8 @@ import {
   isFirestoreQuotaExceeded,
   resetFirestoreQuotaFlag,
   checkFirestoreWritable,
+  probeFirestoreRecovery,
+  getNextFirestoreQuotaResetMs,
   FIRESTORE_DATABASE_UPGRADE_URL
 } from './lib/chunkedFirestore';
 
@@ -195,6 +197,7 @@ export default function App() {
   const [isFirebaseConnected, setIsFirebaseConnected] = useState<boolean>(false);
   const [isSavingToFirestore, setIsSavingToFirestore] = useState<boolean>(false);
   const [isFirestoreQuotaBlocked, setIsFirestoreQuotaBlocked] = useState<boolean>(() => isFirestoreQuotaExceeded());
+  const [isReconnectingFirestore, setIsReconnectingFirestore] = useState<boolean>(false);
   const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
   const [isExportExcelModalOpen, setIsExportExcelModalOpen] = useState<boolean>(false);
   const [docExportExcelModalType, setDocExportExcelModalType] = useState<DocumentExportType | null>(null);
@@ -326,6 +329,11 @@ export default function App() {
   const lastRemoteWriteIdRef = React.useRef<string>('');
   const lastLocalServerWriteIdRef = React.useRef<string>('');
   const isRefreshingFirestoreRef = React.useRef<boolean>(false);
+  const isReconnectingFirestoreRef = React.useRef<boolean>(false);
+  const firestoreReconnectAttemptRef = React.useRef<number>(0);
+  const lastAutoProbeAtRef = React.useRef<number>(0);
+  const resubscribeFirestoreRef = React.useRef<(() => void) | null>(null);
+  const hasPendingFirestoreUploadRef = React.useRef<boolean>(false);
   const LOCAL_BACKUP_KEY = 'sc_offline_sync_backup';
 
   const latestStoreRef = React.useRef({
@@ -368,7 +376,7 @@ export default function App() {
     if (!hasShownQuotaToastRef.current) {
       hasShownQuotaToastRef.current = true;
       showToast(
-        'Kuota penulisan harian gratis Firestore habis (resource-exhausted). Data tetap tersimpan di server lokal hingga kuota reset besok atau paket database di-upgrade.',
+        'Kuota harian gratis Firestore habis (resource-exhausted). Data tetap tersimpan di server aplikasi dan akan terhubung ulang otomatis saat kuota reset.',
         'error'
       );
     }
@@ -528,6 +536,8 @@ export default function App() {
         await saveChunkedFirestore(storeObj);
         firestoreOk = true;
         isFirestoreHydratedRef.current = true;
+        hasPendingFirestoreUploadRef.current = false;
+        firestoreReconnectAttemptRef.current = 0;
         setIsFirebaseConnected(true);
         setIsFirestoreQuotaBlocked(false);
         hasShownQuotaToastRef.current = false;
@@ -537,6 +547,7 @@ export default function App() {
         }
       } catch (e) {
         if (isQuotaExceededError(e)) {
+          hasPendingFirestoreUploadRef.current = true;
           notifyFirestoreQuotaExceeded();
         } else {
           console.error('Direct Firestore write error:', e);
@@ -600,6 +611,90 @@ export default function App() {
     return enqueueSyncExecution(overrideStore);
   };
 
+  const attemptFirestoreReconnect = async (options?: { manual?: boolean; silent?: boolean }): Promise<boolean> => {
+    const manual = Boolean(options?.manual);
+    if (isReconnectingFirestoreRef.current) return false;
+    if (!manual && Date.now() - lastAutoProbeAtRef.current < 45_000) {
+      return false;
+    }
+
+    isReconnectingFirestoreRef.current = true;
+    setIsReconnectingFirestore(true);
+    lastAutoProbeAtRef.current = Date.now();
+
+    try {
+      if (manual) {
+        resetFirestoreQuotaFlag();
+      }
+      const probe = await probeFirestoreRecovery(manual);
+      if (!probe.writable) {
+        if (probe.reason === 'resource-exhausted') {
+          setIsFirestoreQuotaBlocked(true);
+          firestoreReconnectAttemptRef.current += 1;
+          if (manual) {
+            showToast(
+              'Kuota harian Firestore masih habis. Aplikasi akan otomatis menghubungkan ulang begitu kuota reset.',
+              'error'
+            );
+          }
+        } else if (manual) {
+          showToast('Koneksi ke Firebase sedang terganggu. Mencoba ulang otomatis...', 'error');
+        }
+        return false;
+      }
+
+      // Firestore is writable again! Restore live connection & sync any queued local edits
+      firestoreReconnectAttemptRef.current = 0;
+      setIsFirestoreQuotaBlocked(false);
+      setIsQuotaBannerDismissed(false);
+      hasShownQuotaToastRef.current = false;
+      setIsFirebaseConnected(true);
+
+      // Re-attach the real-time onSnapshot listener (which stops after a quota error)
+      resubscribeFirestoreRef.current?.();
+
+      // Reconcile local changes vs remote Firestore data
+      let remoteStore: any = null;
+      try {
+        remoteStore = await fetchFullStoreFromFirestore();
+      } catch (fetchErr) {
+        if (isQuotaExceededError(fetchErr)) {
+          setIsFirestoreQuotaBlocked(true);
+          return false;
+        }
+      }
+
+      const remoteTs = Number(remoteStore?.lastUpdated) || 0;
+      const localTs = latestAppliedUpdatedRef.current;
+
+      if (hasPendingFirestoreUploadRef.current || hasUnsavedChangesRef.current || localTs > remoteTs) {
+        const synced = await pushSyncToServer();
+        if (synced) {
+          hasPendingFirestoreUploadRef.current = false;
+        }
+      } else if (remoteStore && remoteTs > localTs && !hasPendingLocalSync()) {
+        applyHydratedStore(remoteStore);
+      }
+
+      if (!options?.silent) {
+        showToast(
+          manual
+            ? 'Firebase Firestore kembali terhubung & data tersinkron!'
+            : 'Firebase Firestore terhubung kembali secara otomatis! Semua data telah disinkronkan.'
+        );
+      }
+      return true;
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        setIsFirestoreQuotaBlocked(true);
+      }
+      return false;
+    } finally {
+      isReconnectingFirestoreRef.current = false;
+      setIsReconnectingFirestore(false);
+    }
+  };
+
   // Real-time Firebase Firestore + local server synchronization
   useEffect(() => {
     let isMounted = true;
@@ -635,7 +730,11 @@ export default function App() {
       try {
         firestoreStore = await fetchFullStoreFromFirestore();
       } catch (err) {
-        console.warn("Initial Firestore fetch notice:", err);
+        if (isQuotaExceededError(err)) {
+          setIsFirestoreQuotaBlocked(true);
+        } else {
+          console.warn("Initial Firestore fetch notice:", err);
+        }
       }
 
       if (!isMounted) return;
@@ -667,6 +766,7 @@ export default function App() {
         } else if (newest.ts > firestoreTs) {
           // Local backup or local server has edits newer than Firestore: push them up right away
           hasUnsavedChangesRef.current = true;
+          hasPendingFirestoreUploadRef.current = true;
           lastModifiedLocalTsRef.current = newest.ts;
           pushSyncToServer(hydratedNewest);
         }
@@ -681,22 +781,37 @@ export default function App() {
         }
       }
 
-      const writable = await checkFirestoreWritable();
-      if (isMounted && !writable) {
-        setIsFirestoreQuotaBlocked(true);
+      const probe = await probeFirestoreRecovery(false);
+      if (isMounted) {
+        if (!probe.writable && probe.reason === 'resource-exhausted') {
+          setIsFirestoreQuotaBlocked(true);
+        } else if (probe.writable) {
+          setIsFirestoreQuotaBlocked(false);
+        }
       }
     };
 
     loadInitialData();
 
-    // 2. Real-time Firestore snapshot listener
-    const unsubscribeFirestore = onSnapshot(doc(db, 'erp', 'main_store'), async (snapshot) => {
+    // 2. Real-time Firestore snapshot listener (re-subscribable on automatic quota recovery)
+    let unsubscribeFirestore: (() => void) | null = null;
+    const attachFirestoreListener = () => {
       if (!isMounted) return;
-      setIsFirebaseConnected(true);
+      if (unsubscribeFirestore) {
+        try {
+          unsubscribeFirestore();
+        } catch {
+          // Ignore unsubscribe errors
+        }
+        unsubscribeFirestore = null;
+      }
+      unsubscribeFirestore = onSnapshot(doc(db, 'erp', 'main_store'), async (snapshot) => {
+        if (!isMounted) return;
+        setIsFirebaseConnected(true);
 
-      const isFromCache = snapshot.metadata.fromCache;
+        const isFromCache = snapshot.metadata.fromCache;
 
-      if (!snapshot.exists()) {
+        if (!snapshot.exists()) {
         if (isFromCache || isFirestoreQuotaExceeded()) return;
         try {
           const serverCheck = await getDocFromServer(doc(db, 'erp', 'main_store'));
@@ -780,6 +895,10 @@ export default function App() {
         console.warn("Firestore snapshot listener notice:", error);
       }
     });
+    };
+
+    resubscribeFirestoreRef.current = attachFirestoreListener;
+    attachFirestoreListener();
 
     const refreshFromFirestore = async () => {
       if (!isMounted || isRefreshingFirestoreRef.current || hasPendingLocalSync()) return;
@@ -796,8 +915,10 @@ export default function App() {
           if (remoteWriteId) lastRemoteWriteIdRef.current = remoteWriteId;
           applyHydratedStore(s);
         }
-      } catch {
-        // Ignore transient foreground refresh errors
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          notifyFirestoreQuotaExceeded();
+        }
       } finally {
         isRefreshingFirestoreRef.current = false;
       }
@@ -937,9 +1058,65 @@ export default function App() {
       if (syncDebounceTimerRef.current) {
         clearTimeout(syncDebounceTimerRef.current);
       }
-      unsubscribeFirestore();
+      resubscribeFirestoreRef.current = null;
+      if (unsubscribeFirestore) {
+        try {
+          unsubscribeFirestore();
+        } catch {
+          // Ignore unsubscribe errors
+        }
+      }
     };
   }, []);
+
+  // Automatic Firestore reconnection when daily quota is exhausted (progressive backoff + Pacific midnight reset + tab/online wake)
+  useEffect(() => {
+    if (!isFirestoreQuotaBlocked) return;
+
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const BACKOFF_STEPS_MS = [60_000, 120_000, 180_000, 300_000];
+
+    const scheduleNextRetry = () => {
+      if (cancelled) return;
+      const attemptIdx = Math.min(firestoreReconnectAttemptRef.current, BACKOFF_STEPS_MS.length - 1);
+      const backoffMs = BACKOFF_STEPS_MS[attemptIdx];
+      const msUntilQuotaReset = Math.max(5_000, getNextFirestoreQuotaResetMs() - Date.now() + 5_000);
+      const delayMs = Math.min(backoffMs, msUntilQuotaReset);
+
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(async () => {
+        if (cancelled) return;
+        const ok = await attemptFirestoreReconnect({ manual: false });
+        if (!ok && !cancelled) {
+          scheduleNextRetry();
+        }
+      }, delayMs);
+    };
+
+    const handleWakeReconnect = () => {
+      if (cancelled) return;
+      if (document.visibilityState === 'hidden') return;
+      attemptFirestoreReconnect({ manual: false }).then((ok) => {
+        if (!ok && !cancelled) {
+          scheduleNextRetry();
+        }
+      });
+    };
+
+    scheduleNextRetry();
+    window.addEventListener('online', handleWakeReconnect);
+    window.addEventListener('focus', handleWakeReconnect);
+    document.addEventListener('visibilitychange', handleWakeReconnect);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      window.removeEventListener('online', handleWakeReconnect);
+      window.removeEventListener('focus', handleWakeReconnect);
+      document.removeEventListener('visibilitychange', handleWakeReconnect);
+    };
+  }, [isFirestoreQuotaBlocked]);
 
   const [filterColumn, setFilterColumn] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -3455,6 +3632,7 @@ export default function App() {
             isFirebaseConnected={isFirebaseConnected}
             isSavingToFirestore={isSavingToFirestore}
             isFirestoreQuotaBlocked={isFirestoreQuotaBlocked}
+            isReconnectingFirestore={isReconnectingFirestore}
             canAccessUsersTab={canAccessUsers}
             isViewOnly={isAccountViewOnly}
           />
@@ -3464,11 +3642,15 @@ export default function App() {
               {isFirestoreQuotaBlocked && !isQuotaBannerDismissed && (
                 <div className="mb-4 rounded-2xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-950 dark:text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
-                    <p className="font-bold">
-                      Kuota penulisan harian gratis Firestore habis (resource-exhausted)
+                    <p className="font-bold flex items-center gap-2">
+                      <span>Kuota harian gratis Firestore habis (resource-exhausted)</span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/80 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100">
+                        <i className={`fa-solid fa-rotate ${isReconnectingFirestore ? 'animate-spin' : ''}`}></i>
+                        {isReconnectingFirestore ? 'Menghubungkan ulang...' : 'Auto-Reconnect Aktif'}
+                      </span>
                     </p>
                     <p className="text-[11px] opacity-90">
-                      Perubahan data tetap tersimpan dan tersinkronisasi melalui server aplikasi. Kuota Firestore gratis akan reset keesokan hari (info kuota Spark / Enterprise edition:{' '}
+                      Perubahan data tetap aman tersimpan di server aplikasi. Aplikasi akan otomatis menghubungkan ulang ke Firebase Firestore dan menyinkronkan semua data begitu kuota harian reset (pukul 00:00 Pacific Time / info kuota:{' '}
                       <a
                         href="https://firebase.google.com/pricing#cloud-firestore"
                         target="_blank"
@@ -3477,30 +3659,20 @@ export default function App() {
                       >
                         firebase.google.com/pricing
                       </a>
-                      ), atau upgrade database Firestore agar dapat menyimpan kembali ke cloud secara real-time.
+                      ) atau setelah paket database di-upgrade.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={async () => {
-                        resetFirestoreQuotaFlag();
-                        const writable = await checkFirestoreWritable(true);
-                        if (!writable) {
-                          setIsFirestoreQuotaBlocked(true);
-                          showToast('Kuota tulis harian Firestore masih habis. Data tetap aman tersinkronisasi melalui server aplikasi.', 'error');
-                          return;
-                        }
-                        setIsFirestoreQuotaBlocked(false);
-                        hasShownQuotaToastRef.current = false;
-                        const synced = await pushSyncToServer();
-                        if (synced) {
-                          showToast('Firestore kembali terhubung!');
-                        }
+                      disabled={isReconnectingFirestore}
+                      onClick={() => {
+                        attemptFirestoreReconnect({ manual: true });
                       }}
-                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-slate-700 font-bold text-[11px] transition cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-slate-700 font-bold text-[11px] transition cursor-pointer disabled:opacity-60 disabled:cursor-wait flex items-center gap-1.5"
                     >
-                      Coba Hubungkan Ulang
+                      <i className={`fa-solid fa-rotate ${isReconnectingFirestore ? 'animate-spin' : ''}`}></i>
+                      {isReconnectingFirestore ? 'Memeriksa...' : 'Coba Hubungkan Ulang'}
                     </button>
                     <a
                       href={FIRESTORE_DATABASE_UPGRADE_URL}

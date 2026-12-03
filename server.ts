@@ -79,14 +79,33 @@ async function startServer() {
   app.use(express.json({ limit: '50mb' }));
 
   // API Routes
+  const getPacificDateKey = (ts: number): string => {
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Los_Angeles',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(ts));
+    } catch {
+      return new Date(ts).toISOString().slice(0, 10);
+    }
+  };
+
   let cachedFirestoreWriteStatus: { writable: boolean; checkedAt: number; reason?: string } | null = null;
 
   app.get('/api/firestore/write-status', async (req, res) => {
     const force = req.query.force === '1' || req.query.force === 'true';
     const now = Date.now();
     if (!force && cachedFirestoreWriteStatus) {
-      const ttl = cachedFirestoreWriteStatus.writable ? 60_000 : 180_000;
-      if (now - cachedFirestoreWriteStatus.checkedAt < ttl) {
+      const crossedQuotaResetDay =
+        !cachedFirestoreWriteStatus.writable &&
+        getPacificDateKey(cachedFirestoreWriteStatus.checkedAt) !== getPacificDateKey(now);
+      const ttl =
+        cachedFirestoreWriteStatus.reason === 'network-error'
+          ? 15_000
+          : 60_000;
+      if (!crossedQuotaResetDay && now - cachedFirestoreWriteStatus.checkedAt < ttl) {
         res.json({ status: 'ok', ...cachedFirestoreWriteStatus });
         return;
       }
@@ -95,7 +114,7 @@ async function startServer() {
     try {
       const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
       if (!fs.existsSync(cfgPath)) {
-        res.json({ status: 'ok', writable: true });
+        res.json({ status: 'ok', writable: true, checkedAt: now });
         return;
       }
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
@@ -120,15 +139,23 @@ async function startServer() {
       }
 
       const bodyText = await probeRes.text().catch(() => '');
-      if (bodyText.toLowerCase().includes('resource_exhausted') || bodyText.toLowerCase().includes('quota limit exceeded')) {
+      const lower = bodyText.toLowerCase();
+      if (
+        lower.includes('resource_exhausted') ||
+        lower.includes('quota limit exceeded') ||
+        lower.includes('quota exceeded') ||
+        lower.includes('daily write units') ||
+        lower.includes('daily read units')
+      ) {
         cachedFirestoreWriteStatus = { writable: false, checkedAt: now, reason: 'resource-exhausted' };
         res.json({ status: 'ok', ...cachedFirestoreWriteStatus });
         return;
       }
 
-      res.json({ status: 'ok', writable: true });
+      res.json({ status: 'ok', writable: true, checkedAt: now });
     } catch {
-      res.json({ status: 'ok', writable: true });
+      cachedFirestoreWriteStatus = { writable: false, checkedAt: now, reason: 'network-error' };
+      res.json({ status: 'ok', ...cachedFirestoreWriteStatus });
     }
   });
 

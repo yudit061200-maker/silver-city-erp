@@ -15,6 +15,7 @@ interface HeaderProps {
   isFirebaseConnected?: boolean;
   isSavingToFirestore?: boolean;
   isFirestoreQuotaBlocked?: boolean;
+  isReconnectingFirestore?: boolean;
   canAccessUsersTab?: boolean;
   isViewOnly?: boolean;
 }
@@ -33,6 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
   isFirebaseConnected = true,
   isSavingToFirestore = false,
   isFirestoreQuotaBlocked = false,
+  isReconnectingFirestore = false,
   canAccessUsersTab,
   isViewOnly = false
 }) => {
@@ -77,9 +79,9 @@ export const Header: React.FC<HeaderProps> = ({
                   <span>Menyimpan...</span>
                 </span>
               ) : isFirestoreQuotaBlocked ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700" title="Kuota tulis harian Firestore habis; tersinkronisasi melalui server aplikasi">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                  <span>Server Sync</span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700" title="Kuota harian Firestore habis; tersinkronisasi melalui server aplikasi dan menghubungkan ulang otomatis aktif">
+                  <i className={`fa-solid fa-rotate text-[9px] ${isReconnectingFirestore ? 'animate-spin' : ''}`}></i>
+                  <span>{isReconnectingFirestore ? 'Reconnecting...' : 'Auto-Reconnect'}</span>
                 </span>
               ) : isFirebaseConnected ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800" title="Connected directly to Firebase Firestore Database">
