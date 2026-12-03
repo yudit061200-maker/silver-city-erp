@@ -99,6 +99,14 @@
         "key": { "type": "string" },
         "value": { "type": "string" }
       }
+    },
+    "erp_media": {
+      "title": "ERP Media Assets",
+      "description": "Dedicated Firestore documents storing compressed item photos and document attachments referenced by bucket rows",
+      "properties": {
+        "data": { "type": "string" },
+        "updatedAt": { "type": "number" }
+      }
     }
   }
 }

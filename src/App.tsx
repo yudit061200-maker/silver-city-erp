@@ -548,6 +548,8 @@ export default function App() {
       await Promise.allSettled([localSyncPromise, firestoreSyncPromise]);
       if (!firestoreOk && !localOk) {
         showToast('Gagal menyimpan ke server dan Firebase. Data tersimpan di backup browser.', 'error');
+      } else if (!firestoreOk && !isFirestoreQuotaExceeded()) {
+        showToast('Data tersimpan lokal, namun gagal sinkron ke Firebase (perangkat lain belum menerima update). Silakan coba lagi.', 'error');
       }
       return firestoreOk;
     } finally {
@@ -5310,9 +5312,12 @@ export default function App() {
                                                   onChange={(e) => {
                                                     const file = e.target.files?.[0];
                                                     if (file) {
-                                                      const reader = new FileReader();
-                                                      reader.onload = (ev) => handleSheetCellChange(row, col, ev.target?.result);
-                                                      reader.readAsDataURL(file);
+                                                      processFileUpload(
+                                                        file,
+                                                        (result) => handleSheetCellChange(row, col, result),
+                                                        (err) => showToast(err, 'error')
+                                                      );
+                                                      e.target.value = '';
                                                     }
                                                   }}
                                                 />

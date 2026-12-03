@@ -202,6 +202,49 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                         );
                       }
 
+                      if (col === 'Photo') {
+                        return (
+                          <td key={`multi-cell-${col}-${cIdx}`} className="p-2 min-w-[150px]">
+                            <div className="flex items-center gap-1.5">
+                              {val ? (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <img
+                                    src={val}
+                                    alt="Preview"
+                                    className="w-8 h-8 object-cover rounded-lg border border-slate-200 dark:border-slate-700 shadow-xs"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMultiRowChange(idx, col, '')}
+                                    className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/60 p-1 rounded-lg cursor-pointer transition"
+                                    title="Hapus Foto"
+                                  >
+                                    <i className="fa-solid fa-trash-can text-xs"></i>
+                                  </button>
+                                </div>
+                              ) : null}
+                              <label className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-[10px] font-bold cursor-pointer transition border border-slate-200 dark:border-slate-700 flex items-center gap-1 shrink-0">
+                                <i className="fa-solid fa-camera text-amber-500"></i> {val ? 'Ganti' : 'Upload'}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) {
+                                      processFileUpload(file, (result) => {
+                                        handleMultiRowChange(idx, col, result);
+                                      });
+                                      e.target.value = '';
+                                    }
+                                  }}
+                                />
+                              </label>
+                            </div>
+                          </td>
+                        );
+                      }
+
                       if (col === 'Attachment') {
                         const isImage = typeof val === 'string' && (val.startsWith('data:image/') || val.match(/\.(jpeg|jpg|gif|png|webp)$/i));
                         return (

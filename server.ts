@@ -179,7 +179,7 @@ async function startServer() {
       return;
     }
 
-    const validCols = new Set(['erp', 'erp_buckets', 'erp_chunks']);
+    const validCols = new Set(['erp', 'erp_buckets', 'erp_chunks', 'erp_media']);
     for (const w of writeList) {
       if (!w || !validCols.has(String(w.collection)) || !w.docId || typeof w.docId !== 'string' || !w.data || typeof w.data !== 'object') {
         res.status(400).json({ status: 'error', message: 'Invalid Firestore commit write item' });
@@ -254,7 +254,7 @@ async function startServer() {
 
   app.post('/api/firestore/write', async (req, res) => {
     const { collection, docId, data } = req.body || {};
-    if (!['erp', 'erp_buckets', 'erp_chunks'].includes(String(collection)) || !docId || !data || typeof data !== 'object') {
+    if (!['erp', 'erp_buckets', 'erp_chunks', 'erp_media'].includes(String(collection)) || !docId || !data || typeof data !== 'object') {
       res.status(400).json({ status: 'error', message: 'Invalid Firestore write payload' });
       return;
     }
@@ -303,7 +303,7 @@ async function startServer() {
 
   app.post('/api/firestore/delete', async (req, res) => {
     const { collection, docId } = req.body || {};
-    if (!['erp', 'erp_buckets', 'erp_chunks'].includes(String(collection)) || !docId) {
+    if (!['erp', 'erp_buckets', 'erp_chunks', 'erp_media'].includes(String(collection)) || !docId) {
       res.status(400).json({ status: 'error', message: 'Invalid Firestore delete payload' });
       return;
     }

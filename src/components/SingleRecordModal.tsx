@@ -58,6 +58,7 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
 }) => {
   const [focusedField, setFocusedField] = useState<'ItemID' | 'ItemName' | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   if (!editingRecord) return null;
 
   const isEdit = editingRowIndex !== null;
@@ -253,29 +254,53 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                         onChange={(e) => {
                           const file = e.target.files?.[0];
                           if (file) {
-                            const reader = new FileReader();
-                            reader.onload = (ev) => handleSingleFieldChange(col, ev.target?.result);
-                            reader.readAsDataURL(file);
+                            setPhotoUploadError(null);
+                            processFileUpload(
+                              file,
+                              (result) => {
+                                handleSingleFieldChange(col, result);
+                              },
+                              (err) => {
+                                setPhotoUploadError(err);
+                              }
+                            );
+                            e.target.value = '';
                           }
                         }}
                       />
                       {val ? (
                         <div className="flex flex-col items-center gap-2">
                           <img src={val} alt="Preview" className="h-28 w-28 object-cover rounded-2xl border-2 border-white dark:border-slate-700 shadow-md" />
-                          <button
-                            type="button"
-                            onClick={() => handleSingleFieldChange(col, '')}
-                            className="px-3 py-1 bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 rounded-xl text-[10px] font-bold hover:bg-rose-100 transition cursor-pointer"
-                          >
-                            Remove Image
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <label
+                              htmlFor="single-photo-input"
+                              className="px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-xl text-[10px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+                            >
+                              Replace Image
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPhotoUploadError(null);
+                                handleSingleFieldChange(col, '');
+                              }}
+                              className="px-3 py-1 bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 rounded-xl text-[10px] font-bold hover:bg-rose-100 transition cursor-pointer"
+                            >
+                              Remove Image
+                            </button>
+                          </div>
                         </div>
                       ) : (
                         <label htmlFor="single-photo-input" className="cursor-pointer space-y-1 block py-2">
                           <i className="fa-solid fa-cloud-arrow-up text-2xl text-slate-400 mb-1 block"></i>
                           <span className="text-xs font-bold text-slate-700 dark:text-slate-200 block">Upload Item Image</span>
-                          <span className="text-[10px] text-slate-400 block">PNG, JPG, WEBP up to 5MB</span>
+                          <span className="text-[10px] text-slate-400 block">PNG, JPG, WEBP (auto-compressed for multi-device sync)</span>
                         </label>
+                      )}
+                      {photoUploadError && (
+                        <p className="mt-2 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                          {photoUploadError}
+                        </p>
                       )}
                     </div>
                   </div>

@@ -1,4 +1,5 @@
 import { db, doc, getDoc, getDocFromServer, setDoc, deleteDoc } from './firebase';
+import { compressImageDataUrl } from '../utils/fileUpload';
 
 const LEGACY_CHUNK_SIZE = 1000;
 const BUCKET_SIZES = {
@@ -10,6 +11,7 @@ const BUCKET_SIZES = {
 } as const;
 
 type BucketCollectionKey = keyof typeof BUCKET_SIZES;
+type FirestoreCollectionName = 'erp' | 'erp_buckets' | 'erp_chunks' | 'erp_media';
 const BUCKET_COLLECTIONS: BucketCollectionKey[] = [
   'items',
   'requests',
@@ -17,6 +19,11 @@ const BUCKET_COLLECTIONS: BucketCollectionKey[] = [
   'issued',
   'pos',
 ];
+
+const MEDIA_REF_PREFIX = '__media__:';
+const MEDIA_FIELDS = ['Photo', 'Attachment'] as const;
+const MEDIA_EXTRACT_MIN_CHARS = 2048;
+const MAX_MEDIA_DOC_CHARS = 800_000;
 
 const FIRESTORE_WRITE_TIMEOUT_MS = 4500;
 const QUOTA_RETRY_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes; resets immediately if user clicks retry
@@ -85,11 +92,13 @@ function persistQuotaCooldown(): void {
   }
 }
 
-// Client-side bucket caches so writes only touch changed buckets AND reads skip unchanged buckets
+// Client-side bucket & media caches so writes only touch changed docs AND reads skip unchanged docs
 const lastKnownBucketHashes = new Map<string, string>();
 const lastLoadedManifestHashes = new Map<string, string>();
 const lastKnownBucketData = new Map<string, any[]>();
 let lastKnownBucketCounts: Partial<Record<BucketCollectionKey, number>> = {};
+const knownMediaCache = new Map<string, string>();
+const uploadedMediaIds = new Set<string>();
 
 export function isFirestoreQuotaExceeded(): boolean {
   const persistedUntil = readPersistedQuotaUntil();
@@ -185,7 +194,7 @@ function withWriteTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 async function writeFirestoreDoc(
-  collection: 'erp' | 'erp_buckets' | 'erp_chunks',
+  collection: FirestoreCollectionName,
   docId: string,
   data: Record<string, any>
 ): Promise<void> {
@@ -226,7 +235,7 @@ async function writeFirestoreDoc(
 }
 
 async function deleteFirestoreDoc(
-  collection: 'erp' | 'erp_buckets' | 'erp_chunks',
+  collection: FirestoreCollectionName,
   docId: string
 ): Promise<void> {
   if (typeof fetch !== 'undefined') {
@@ -265,8 +274,8 @@ async function deleteFirestoreDoc(
 }
 
 async function commitFirestoreBatch(
-  writes: Array<{ collection: 'erp' | 'erp_buckets' | 'erp_chunks'; docId: string; data: Record<string, any> }>,
-  deletes: Array<{ collection: 'erp' | 'erp_buckets' | 'erp_chunks'; docId: string }>,
+  writes: Array<{ collection: FirestoreCollectionName; docId: string; data: Record<string, any> }>,
+  deletes: Array<{ collection: FirestoreCollectionName; docId: string }>,
   keepalive = false
 ): Promise<boolean> {
   if (typeof fetch === 'undefined') return false;
@@ -405,9 +414,214 @@ export function purgeLocalStorageDataset(): void {
   }
 }
 
+async function extractMediaValue(
+  val: unknown,
+  pendingMediaWrites: Map<string, string>
+): Promise<any> {
+  if (typeof val !== 'string') return val;
+  if (val.startsWith(MEDIA_REF_PREFIX)) return val;
+  if (!val.startsWith('data:') || val.length <= MEDIA_EXTRACT_MIN_CHARS) {
+    return val;
+  }
+
+  let finalData = val;
+  if (finalData.startsWith('data:image/') && finalData.length > MAX_MEDIA_DOC_CHARS) {
+    finalData = await compressImageDataUrl(finalData, 380_000);
+  }
+
+  if (finalData.length > MAX_MEDIA_DOC_CHARS) {
+    console.warn(
+      `Skipping oversized non-image media (${finalData.length} chars) from Firestore sync to keep database within 1MB document limit.`
+    );
+    return '';
+  }
+
+  const mediaId = `m_${hashString(finalData)}`;
+  knownMediaCache.set(mediaId, finalData);
+  if (!uploadedMediaIds.has(mediaId)) {
+    pendingMediaWrites.set(mediaId, finalData);
+  }
+  return `${MEDIA_REF_PREFIX}${mediaId}`;
+}
+
+async function extractMediaFromRows(
+  rows: any[],
+  pendingMediaWrites: Map<string, string>
+): Promise<any[]> {
+  const out: any[] = new Array(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || typeof row !== 'object') {
+      out[i] = row;
+      continue;
+    }
+    let cloned: any = null;
+    for (const field of MEDIA_FIELDS) {
+      const rawVal = row[field];
+      if (
+        typeof rawVal === 'string' &&
+        rawVal.startsWith('data:') &&
+        rawVal.length > MEDIA_EXTRACT_MIN_CHARS
+      ) {
+        const refVal = await extractMediaValue(rawVal, pendingMediaWrites);
+        if (!cloned) cloned = { ...row };
+        cloned[field] = refVal;
+      }
+    }
+    out[i] = cloned || row;
+  }
+  return out;
+}
+
+async function uploadPendingMedia(
+  pendingMediaWrites: Map<string, string>,
+  ts: number
+): Promise<void> {
+  if (pendingMediaWrites.size === 0) return;
+
+  const entries = Array.from(pendingMediaWrites.entries());
+  // Write in small pairs so each request stays well below HTTP & Firestore batch size limits
+  for (let i = 0; i < entries.length; i += 2) {
+    const batch = entries.slice(i, i + 2);
+    const writes = batch.map(([mediaId, data]) => ({
+      collection: 'erp_media' as FirestoreCollectionName,
+      docId: mediaId,
+      data: { data, updatedAt: ts },
+    }));
+
+    const committed = await commitFirestoreBatch(writes, [], false);
+    if (!committed) {
+      await Promise.all(
+        batch.map(([mediaId, data]) =>
+          writeFirestoreDoc('erp_media', mediaId, { data, updatedAt: ts })
+        )
+      );
+    }
+    batch.forEach(([mediaId]) => uploadedMediaIds.add(mediaId));
+  }
+}
+
+async function fetchMediaDoc(mediaId: string): Promise<string | null> {
+  const cached = knownMediaCache.get(mediaId);
+  if (cached !== undefined) return cached;
+
+  const mediaRef = doc(db, 'erp_media', mediaId);
+  try {
+    let snap = await getDoc(mediaRef);
+    if (!snap.exists()) {
+      snap = await getDocFromServer(mediaRef);
+    }
+    if (snap.exists()) {
+      const data = snap.data()?.data;
+      if (typeof data === 'string') {
+        knownMediaCache.set(mediaId, data);
+        uploadedMediaIds.add(mediaId);
+        return data;
+      }
+    }
+  } catch (err) {
+    try {
+      const snap = await getDocFromServer(mediaRef);
+      if (snap.exists()) {
+        const data = snap.data()?.data;
+        if (typeof data === 'string') {
+          knownMediaCache.set(mediaId, data);
+          uploadedMediaIds.add(mediaId);
+          return data;
+        }
+      }
+    } catch {
+      console.warn(`Failed to fetch erp_media/${mediaId}:`, err);
+    }
+  }
+  return null;
+}
+
+async function hydrateMediaRefs(storeObj: any): Promise<any> {
+  if (!storeObj || typeof storeObj !== 'object') return storeObj;
+
+  const missingIds = new Set<string>();
+  const collectRef = (val: unknown) => {
+    if (typeof val === 'string' && val.startsWith(MEDIA_REF_PREFIX)) {
+      const mediaId = val.slice(MEDIA_REF_PREFIX.length);
+      if (mediaId && !knownMediaCache.has(mediaId)) {
+        missingIds.add(mediaId);
+      }
+    }
+  };
+
+  for (const col of BUCKET_COLLECTIONS) {
+    const arr = storeObj[col];
+    if (!Array.isArray(arr)) continue;
+    for (let i = 0; i < arr.length; i++) {
+      const row = arr[i];
+      if (!row || typeof row !== 'object') continue;
+      for (const field of MEDIA_FIELDS) {
+        collectRef(row[field]);
+      }
+    }
+  }
+  if (storeObj.companyHeader && typeof storeObj.companyHeader === 'object') {
+    collectRef(storeObj.companyHeader.logoUrl);
+  }
+
+  if (missingIds.size > 0) {
+    const ids = Array.from(missingIds);
+    const CONCURRENCY = 8;
+    for (let i = 0; i < ids.length; i += CONCURRENCY) {
+      await Promise.all(ids.slice(i, i + CONCURRENCY).map(fetchMediaDoc));
+    }
+  }
+
+  const resolveRef = (val: unknown): any => {
+    if (typeof val === 'string' && val.startsWith(MEDIA_REF_PREFIX)) {
+      const mediaId = val.slice(MEDIA_REF_PREFIX.length);
+      return knownMediaCache.get(mediaId) ?? '';
+    }
+    return val;
+  };
+
+  const hydratedStore = { ...storeObj };
+  for (const col of BUCKET_COLLECTIONS) {
+    const arr = hydratedStore[col];
+    if (!Array.isArray(arr)) continue;
+    let changed = false;
+    const mapped = arr.map((row: any) => {
+      if (!row || typeof row !== 'object') return row;
+      let cloned: any = null;
+      for (const field of MEDIA_FIELDS) {
+        const val = row[field];
+        if (typeof val === 'string' && val.startsWith(MEDIA_REF_PREFIX)) {
+          if (!cloned) cloned = { ...row };
+          cloned[field] = resolveRef(val);
+          changed = true;
+        }
+      }
+      return cloned || row;
+    });
+    if (changed) {
+      hydratedStore[col] = mapped;
+    }
+  }
+
+  if (
+    hydratedStore.companyHeader &&
+    typeof hydratedStore.companyHeader === 'object' &&
+    typeof hydratedStore.companyHeader.logoUrl === 'string' &&
+    hydratedStore.companyHeader.logoUrl.startsWith(MEDIA_REF_PREFIX)
+  ) {
+    hydratedStore.companyHeader = {
+      ...hydratedStore.companyHeader,
+      logoUrl: resolveRef(hydratedStore.companyHeader.logoUrl),
+    };
+  }
+
+  return hydratedStore;
+}
+
 /**
- * Direct write to Firebase Firestore using small diffed buckets (bucketed_v1).
- * Atomically commits all changed ~10-20 KB buckets + deletes + ~1.8 KB manifest in a single HTTP commit.
+ * Direct write to Firebase Firestore using small diffed buckets (bucketed_v1) + erp_media docs.
+ * Offloads inline photos/attachments into erp_media so buckets stay ~10-25 KB and sync reliably to all devices.
  */
 export async function saveChunkedFirestore(
   storeObj: any,
@@ -427,10 +641,12 @@ export async function saveChunkedFirestore(
   const nextBucketHashes: Record<string, string> = {};
   const pendingWrites: Array<{ key: string; col: BucketCollectionKey; idx: number; rows: any[]; hash: string }> = [];
   const pendingDeletes: string[] = [];
+  const pendingMediaWrites = new Map<string, string>();
 
   for (const col of BUCKET_COLLECTIONS) {
     const rawArr = Array.isArray(storeObj[col]) ? storeObj[col] : [];
-    const rows = sanitize(rawArr) || [];
+    const sanitizedRows = sanitize(rawArr) || [];
+    const rows = await extractMediaFromRows(sanitizedRows, pendingMediaWrites);
     const size = BUCKET_SIZES[col];
     const count = Math.ceil(rows.length / size);
     nextBucketCounts[col] = count;
@@ -452,8 +668,31 @@ export async function saveChunkedFirestore(
     }
   }
 
+  const sanitizedCompanyHeader = sanitize(storeObj.companyHeader || {});
+  if (
+    sanitizedCompanyHeader &&
+    typeof sanitizedCompanyHeader === 'object' &&
+    typeof sanitizedCompanyHeader.logoUrl === 'string' &&
+    sanitizedCompanyHeader.logoUrl.startsWith('data:') &&
+    sanitizedCompanyHeader.logoUrl.length > MEDIA_EXTRACT_MIN_CHARS
+  ) {
+    sanitizedCompanyHeader.logoUrl = await extractMediaValue(
+      sanitizedCompanyHeader.logoUrl,
+      pendingMediaWrites
+    );
+  }
+
   const itemCount = Array.isArray(storeObj.items) ? storeObj.items.length : 0;
   const ts = storeObj.lastUpdated || Date.now();
+
+  // Upload any new/changed media docs FIRST so other devices always find erp_media/{id} as soon as main_store updates
+  if (pendingMediaWrites.size > 0) {
+    try {
+      await uploadPendingMedia(pendingMediaWrites, ts);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'erp_media');
+    }
+  }
 
   // Compact manifest in erp/main_store
   const mainManifest = sanitize({
@@ -464,7 +703,7 @@ export async function saveChunkedFirestore(
     users: sanitize(storeObj.users || []),
     suppliers: sanitize(storeObj.suppliers || []),
     shipDestinations: sanitize(storeObj.shipDestinations || []),
-    companyHeader: sanitize(storeObj.companyHeader || {}),
+    companyHeader: sanitizedCompanyHeader,
     savedDocHeaders: sanitize(storeObj.savedDocHeaders || {}),
     customColHeaders: sanitize(storeObj.customColHeaders || {}),
     dataVersion: storeObj.dataVersion,
@@ -472,7 +711,7 @@ export async function saveChunkedFirestore(
     lastUpdated: ts,
   });
 
-  const commitWrites: Array<{ collection: 'erp' | 'erp_buckets'; docId: string; data: Record<string, any> }> =
+  const commitWrites: Array<{ collection: FirestoreCollectionName; docId: string; data: Record<string, any> }> =
     pendingWrites.map((b) => ({
       collection: 'erp_buckets',
       docId: b.key,
@@ -490,7 +729,7 @@ export async function saveChunkedFirestore(
     data: mainManifest,
   });
 
-  const commitDeletes: Array<{ collection: 'erp_buckets'; docId: string }> =
+  const commitDeletes: Array<{ collection: FirestoreCollectionName; docId: string }> =
     pendingDeletes.map((key) => ({
       collection: 'erp_buckets',
       docId: key,
@@ -582,7 +821,8 @@ export async function saveChunkedFirestore(
 
 /**
  * Loads the full store from Firebase Firestore (supports both bucketed_v1 and legacy chunked format).
- * Always reads changed docs via getDocFromServer so other devices never read stale local cache.
+ * Always reads changed docs via getDocFromServer so other devices never read stale local cache,
+ * and transparently hydrates __media__ references from erp_media.
  */
 export async function loadChunkedFirestore(mainData: any): Promise<any> {
   if (!mainData) return null;
@@ -644,7 +884,7 @@ export async function loadChunkedFirestore(mainData: any): Promise<any> {
         })
       );
 
-      return resultStore;
+      return await hydrateMediaRefs(resultStore);
     }
 
     // Legacy format compatibility (erp_chunks/chunk_* + inline arrays in erp/main_store)
@@ -671,7 +911,7 @@ export async function loadChunkedFirestore(mainData: any): Promise<any> {
       resultStore.items = [];
     }
 
-    return resultStore;
+    return await hydrateMediaRefs(resultStore);
   } catch (err: any) {
     console.error('Error loading Firestore data:', err);
     return mainData;

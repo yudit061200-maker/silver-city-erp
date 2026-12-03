@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { RecordRow } from '../types';
+import { processFileUpload } from '../utils/fileUpload';
 import {
   DEFAULT_EXCHANGE_RATE,
   convertIdrToAud,
@@ -29,6 +30,7 @@ export const ItemDetailsModal: React.FC<ItemDetailsModalProps> = ({
   onOpenQr,
   canEdit = true
 }) => {
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   if (!viewingItem) return null;
 
   return (
@@ -148,31 +150,62 @@ export const ItemDetailsModal: React.FC<ItemDetailsModalProps> = ({
             <form id="inlineEditForm" onSubmit={onSaveInline} noValidate className="space-y-3.5">
               <div>
                 <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">Item Photo</label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      if (file.size > 20 * 1024 * 1024) {
-                        alert('Ukuran file foto terlalu besar (maksimal 20MB).');
-                        e.target.value = '';
-                        return;
-                      }
-                      const reader = new FileReader();
-                      reader.onload = (ev) => {
-                        setViewingItem(prev => prev ? { ...prev, Photo: ev.target?.result } : null);
-                        e.target.value = '';
-                      };
-                      reader.onerror = () => {
-                        alert('Gagal membaca file foto.');
-                        e.target.value = '';
-                      };
-                      reader.readAsDataURL(file);
-                    }
-                  }}
-                  className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none"
-                />
+                <div className="flex items-center gap-3">
+                  {viewingItem.Photo ? (
+                    <img
+                      src={viewingItem.Photo}
+                      alt="Preview"
+                      className="w-14 h-14 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-14 h-14 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 shrink-0">
+                      <i className="fa-solid fa-image text-lg"></i>
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          setPhotoUploadError(null);
+                          processFileUpload(
+                            file,
+                            (result) => {
+                              setViewingItem(prev => prev ? { ...prev, Photo: result } : null);
+                            },
+                            (err) => {
+                              setPhotoUploadError(err);
+                            }
+                          );
+                          e.target.value = '';
+                        }
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-slate-400">Otomatis dikompres agar sinkron ke semua perangkat</span>
+                      {viewingItem.Photo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhotoUploadError(null);
+                            setViewingItem(prev => prev ? { ...prev, Photo: '' } : null);
+                          }}
+                          className="text-[10px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer shrink-0"
+                        >
+                          Hapus Foto
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {photoUploadError && (
+                  <p className="mt-1.5 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                    {photoUploadError}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
