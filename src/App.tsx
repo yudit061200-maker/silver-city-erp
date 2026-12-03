@@ -2880,6 +2880,7 @@ export default function App() {
           : (existingHeader.ApprovedBy || (activeTab === 'MaterialReceive' ? '' : 'General Manager')),
         Quotation: existingHeader.Quotation === 'Penawaran Harga' ? '' : (existingHeader.Quotation || ''),
         Priority: existingHeader.Priority || main.Priority || 'Normal',
+        NeededFor: existingHeader.NeededFor || main.NeededFor || '',
         UpdatedBy: existingHeader.UpdatedBy || latestMatchedEdit?.updatedBy || main.UpdatedBy || '',
         UpdatedAt: existingHeader.UpdatedAt || latestMatchedEdit?.updatedAt || main.UpdatedAt || ''
       } : {
@@ -2893,6 +2894,7 @@ export default function App() {
         Client: main.Client || 'PT. Pertamina EP',
         Project: main.Project || '',
         Priority: main.Priority || 'Normal',
+        NeededFor: main.NeededFor || '',
         PurchaseBy: main.PurchaseBy || main.Supplier || 'Client / Company',
         Remark: main.Remark || 'Rig Site Operations',
         UserBy: main.UserBy || main.Department || 'WAREHOUSE RIG SCD #20',

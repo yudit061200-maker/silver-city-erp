@@ -74,7 +74,7 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
               <thead className="bg-slate-100 dark:bg-slate-800 uppercase text-xs text-slate-700 dark:text-slate-200 font-extrabold sticky top-0 z-10 border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th className="p-3.5 w-12 text-center">#</th>
-                  {(TAB_SCHEMAS[activeTab] || []).map((col, cIdx) => (
+                  {(TAB_SCHEMAS[activeTab] || []).filter((col) => col !== 'UpdatedBy').map((col, cIdx) => (
                     <th key={`multi-hdr-${col}-${cIdx}`} className="p-3.5 whitespace-nowrap min-w-[140px]">
                       {DEFAULT_COLUMN_LABELS[col] || col}
                     </th>
@@ -88,7 +88,7 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                     <td className="p-3 text-center font-bold text-sm text-slate-500 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-900/50">
                       {idx + 1}
                     </td>
-                    {(TAB_SCHEMAS[activeTab] || []).map((col, cIdx) => {
+                    {(TAB_SCHEMAS[activeTab] || []).filter((col) => col !== 'UpdatedBy').map((col, cIdx) => {
                       const val = r[col] !== undefined ? r[col] : '';
 
                       if (col === 'ItemID') {
@@ -500,17 +500,6 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                                 <option value="super_admin" className="dark:bg-slate-800">Super Admin</option>
                               )}
                             </select>
-                          </td>
-                        );
-                      }
-
-                      if (col === 'UpdatedBy') {
-                        return (
-                          <td key={`multi-cell-${col}-${cIdx}`} className="p-2 min-w-[135px]">
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                              <i className="fa-solid fa-user-pen text-amber-500"></i>
-                              {val || 'System'}
-                            </span>
                           </td>
                         );
                       }

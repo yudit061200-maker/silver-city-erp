@@ -214,14 +214,6 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
       return { ...prev, ShipToName: nextName };
     });
   };
-  const docLastEditBy =
-    printDocHeader.UpdatedBy ||
-    printDocItems.find((r) => r && r.UpdatedBy)?.UpdatedBy ||
-    '';
-  const docLastEditAt =
-    printDocHeader.UpdatedAt ||
-    printDocItems.find((r) => r && r.UpdatedAt)?.UpdatedAt ||
-    '';
   const activeTabUpper = (activeTab || '').toUpperCase();
   const docTitleUpper = (printDocHeader.DocTitle || '').toUpperCase();
   const docNoUpper = (printDocHeader.DocNoLabel || '').toUpperCase();
@@ -556,12 +548,6 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
               </h3>
               <p className="text-xs text-yellow-400 font-semibold flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span>{canEdit ? 'Editable & Printable Official Document Form' : 'Mode Hanya Lihat (Print Preview Only)'}</span>
-                {docLastEditBy && (
-                  <span className="text-slate-300 font-medium">
-                    • Last edit by: <strong className="text-white">{docLastEditBy}</strong>
-                    {docLastEditAt ? ` (${docLastEditAt})` : ''}
-                  </span>
-                )}
               </p>
             </div>
           </div>
@@ -2326,6 +2312,28 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                   )}
                 </div>
 
+                {/* DESTINATION / NEEDED FOR box (below MATERIAL REQUEST title, above items table) */}
+                <div className="border-b-2 border-blue-900 bg-white text-xs">
+                  <div className="py-1.5 px-3 text-center font-extrabold text-slate-900 uppercase tracking-wider border-b border-blue-900 text-[11px]">
+                    DESTINATION / NEEDED FOR
+                  </div>
+                  <div className="py-2 px-3 text-center min-h-[34px] flex items-center justify-center">
+                    {effectiveEditMode ? (
+                      <textarea
+                        rows={1}
+                        value={printDocHeader.NeededFor || ''}
+                        onChange={(e) => setPrintDocHeader(prev => ({ ...prev, NeededFor: e.target.value }))}
+                        placeholder="Masukkan Destination / Needed For..."
+                        className="w-full max-w-2xl border border-blue-300 px-3 py-1 text-xs text-center bg-yellow-50/70 font-semibold text-blue-700 rounded outline-none focus:ring-1 focus:ring-blue-500 whitespace-pre-wrap break-words resize-y min-h-[26px] leading-snug"
+                      />
+                    ) : (
+                      <span className="font-semibold text-blue-700 text-xs sm:text-sm whitespace-pre-wrap break-words leading-snug">
+                        {printDocHeader.NeededFor || ''}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
                 <div className="overflow-x-auto w-full">
                   <table className="w-full min-w-[600px] border-collapse border-b-2 border-blue-900 text-xs">
                     <thead>
@@ -2473,16 +2481,6 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                 </div>
               </div>
             )}
-
-            {/* Last Edit By Audit Footer on Every Document File */}
-            <div className="mt-2.5 pt-1.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 font-semibold">
-              <span>
-                Last Edit By: <strong className="text-slate-800">{docLastEditBy || 'System'}</strong>
-              </span>
-              {docLastEditAt && (
-                <span>Last Modified: <strong className="text-slate-700">{docLastEditAt}</strong></span>
-              )}
-            </div>
 
           </div>
         </div>

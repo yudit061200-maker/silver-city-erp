@@ -143,6 +143,7 @@ export interface DocHeader {
   Client?: string;
   Project?: string;
   Priority?: string;
+  NeededFor?: string;
   PurchaseBy?: string;
   Remark?: string;
   UserBy?: string;

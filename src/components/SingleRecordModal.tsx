@@ -986,24 +986,7 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
               }
 
               if (col === 'UpdatedBy') {
-                return (
-                  <div key={col} className="space-y-1.5">
-                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                      Last Edit By
-                    </label>
-                    <div className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-xs font-bold bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-2">
-                        <i className="fa-solid fa-user-pen text-amber-500"></i>
-                        <span>{val || 'System'}</span>
-                      </span>
-                      {editingRecord.UpdatedAt && (
-                        <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                          {editingRecord.UpdatedAt}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
+                return null;
               }
 
               const fieldLabel = DEFAULT_COLUMN_LABELS[col] || col;

@@ -142,20 +142,6 @@ export const ItemDetailsModal: React.FC<ItemDetailsModalProps> = ({
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1">Warehouse Location</p>
                   <p className="font-bold text-slate-800 dark:text-slate-200">{viewingItem.Location || '-'}</p>
                 </div>
-                <div className="col-span-2 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 rounded-2xl border border-amber-200/70 dark:border-amber-800/50 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs text-amber-700 dark:text-amber-400 font-bold uppercase tracking-wider mb-0.5">Last Edit By</p>
-                    <p className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                      <i className="fa-solid fa-user-pen text-amber-500 text-xs"></i>
-                      <span>{viewingItem.UpdatedBy || 'System'}</span>
-                    </p>
-                  </div>
-                  {viewingItem.UpdatedAt && (
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      {viewingItem.UpdatedAt}
-                    </span>
-                  )}
-                </div>
               </div>
             </div>
           ) : (
