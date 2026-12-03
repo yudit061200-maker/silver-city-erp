@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AccessMode,
+  DEFAULT_COLUMN_LABELS,
   EDITABLE_MODULES,
   EditableModule,
   RecordRow,
@@ -10,7 +11,7 @@ import {
 import {
   ALL_EDITABLE_MODULES,
   OPERATIONAL_MODULES,
-  isSuperAdmin,
+  isPrimarySuperAdmin,
   resolveUserPermissions,
 } from '../utils/permissions';
 import { processFileUpload } from '../utils/fileUpload';
@@ -19,6 +20,8 @@ import { normalizeDateStr } from '../utils/stock';
 import {
   ISSUED_DEPARTMENTS,
   PO_PAYMENT_STATUSES,
+  findShipDestinationByName,
+  findSupplierByName,
   formatIdrPayment,
   normalizeIssuedDepartment,
   normalizePoStatus,
@@ -29,6 +32,10 @@ interface SingleRecordModalProps {
   editingRecord: RecordRow | null;
   editingRowIndex: number | null;
   items?: RecordRow[];
+  requests?: RecordRow[];
+  suppliers?: RecordRow[];
+  shipDestinations?: RecordRow[];
+  canManageSuperAdmin?: boolean;
   onClose: () => void;
   onSave: (e: React.FormEvent) => void;
   handleSingleFieldChange: (field: string | Record<string, any>, val?: any) => void;
@@ -40,6 +47,10 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
   editingRecord,
   editingRowIndex,
   items = [],
+  requests = [],
+  suppliers = [],
+  shipDestinations = [],
+  canManageSuperAdmin = false,
   onClose,
   onSave,
   handleSingleFieldChange,
@@ -208,15 +219,19 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
               }
 
               if (activeTab === 'MaterialRequest' && col === 'Priority') {
+                const priorityVal = val || 'Normal';
                 return (
                   <div key={col} className="space-y-1.5">
-                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">{col}</label>
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      <i className="fa-solid fa-flag mr-1 text-amber-500"></i> Priority Status
+                    </label>
                     <select
-                      value={val}
+                      value={priorityVal}
                       onChange={(e) => handleSingleFieldChange(col, e.target.value)}
                       className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition cursor-pointer"
                     >
                       <option value="Normal">Normal</option>
+                      <option value="High">High</option>
                       <option value="Urgent">Urgent</option>
                     </select>
                   </div>
@@ -282,7 +297,124 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                 );
               }
 
+              if (activeTab === 'PurchaseOrder' && col === 'RequestID') {
+                const distinctReqIds = Array.from(
+                  new Set(
+                    requests
+                      .map((r) => String(r.RequestID || '').trim())
+                      .filter(Boolean)
+                  )
+                );
+                const currentReq = String(val || '').trim();
+                const hasLegacyReq = currentReq !== '' && !distinctReqIds.includes(currentReq);
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      No. MREQ (Material Request)
+                    </label>
+                    <select
+                      value={currentReq}
+                      onChange={(e) => {
+                        const nextReqId = e.target.value;
+                        const matchedReqRows = requests.filter(
+                          (r) => String(r.RequestID || '').trim().toLowerCase() === nextReqId.trim().toLowerCase()
+                        );
+                        if (matchedReqRows.length > 0) {
+                          const firstRow = matchedReqRows[0];
+                          const matchedItem = items.find(
+                            (i) => String(i.ItemID || '').trim().toLowerCase() === String(firstRow.ItemID || '').trim().toLowerCase()
+                          );
+                          handleSingleFieldChange({
+                            RequestID: nextReqId,
+                            ItemID: firstRow.ItemID || '',
+                            ItemName: firstRow.ItemName || matchedItem?.ItemName || '',
+                            Qty: firstRow.Qty ?? editingRecord.Qty ?? 1,
+                            UoM: firstRow.UoM || matchedItem?.UoM || 'Pcs',
+                            UnitPriceIDR: matchedItem?.UnitPriceIDR ?? editingRecord.UnitPriceIDR ?? 0,
+                            UnitPriceUSD: matchedItem?.UnitPriceUSD ?? editingRecord.UnitPriceUSD ?? 0,
+                          });
+                        } else {
+                          handleSingleFieldChange('RequestID', nextReqId);
+                        }
+                      }}
+                      className="w-full px-4 py-3 border border-indigo-200 dark:border-indigo-800 rounded-2xl text-sm font-black focus:ring-2 focus:ring-yellow-400 outline-none bg-indigo-50/50 dark:bg-slate-800/80 text-indigo-700 dark:text-indigo-300 transition cursor-pointer"
+                    >
+                      <option value="">-- Pilih No. MREQ --</option>
+                      {distinctReqIds.map((reqId) => (
+                        <option key={reqId} value={reqId}>{reqId}</option>
+                      ))}
+                      {hasLegacyReq && <option value={currentReq}>{currentReq}</option>}
+                    </select>
+                  </div>
+                );
+              }
+
               if (col === 'ItemID') {
+                if (activeTab === 'PurchaseOrder') {
+                  const activeReqId = String(editingRecord.RequestID || '').trim().toLowerCase();
+                  const reqItems = activeReqId
+                    ? requests.filter((r) => String(r.RequestID || '').trim().toLowerCase() === activeReqId)
+                    : [];
+                  const currentItemId = String(val || '').trim();
+                  const hasLegacyItem =
+                    currentItemId !== '' &&
+                    !reqItems.some((r) => String(r.ItemID || '').trim().toLowerCase() === currentItemId.toLowerCase());
+
+                  return (
+                    <div key={col} className="space-y-1.5">
+                      <div className="flex justify-between items-center">
+                        <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                          Item (dari No. MREQ)
+                        </label>
+                        <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800">
+                          Diambil dari Request
+                        </span>
+                      </div>
+                      {reqItems.length > 0 ? (
+                        <select
+                          value={currentItemId}
+                          onChange={(e) => {
+                            const chosenId = e.target.value;
+                            const reqRow = reqItems.find((r) => String(r.ItemID || '').trim() === chosenId);
+                            if (reqRow) {
+                              const matchedItem = items.find(
+                                (i) => String(i.ItemID || '').trim().toLowerCase() === chosenId.toLowerCase()
+                              );
+                              handleSingleFieldChange({
+                                ItemID: reqRow.ItemID || '',
+                                ItemName: reqRow.ItemName || matchedItem?.ItemName || '',
+                                Qty: reqRow.Qty ?? editingRecord.Qty ?? 1,
+                                UoM: reqRow.UoM || matchedItem?.UoM || 'Pcs',
+                                UnitPriceIDR: matchedItem?.UnitPriceIDR ?? editingRecord.UnitPriceIDR ?? 0,
+                                UnitPriceUSD: matchedItem?.UnitPriceUSD ?? editingRecord.UnitPriceUSD ?? 0,
+                              });
+                            }
+                          }}
+                          className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-bold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-blue-600 dark:text-blue-400 transition cursor-pointer"
+                        >
+                          {reqItems.map((ri, rIdx) => (
+                            <option key={`po-req-opt-${rIdx}-${ri.ItemID}`} value={String(ri.ItemID || '').trim()}>
+                              {ri.ItemID} — {ri.ItemName} ({ri.Qty} {ri.UoM || 'Pcs'})
+                            </option>
+                          ))}
+                          {hasLegacyItem && (
+                            <option value={currentItemId}>
+                              {currentItemId} — {editingRecord.ItemName || ''}
+                            </option>
+                          )}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={val}
+                          readOnly
+                          className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-bold bg-slate-100 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                        />
+                      )}
+                    </div>
+                  );
+                }
+
                 const suggestions = isTransactionTab && focusedField === 'ItemID' && String(val).trim().length >= 2
                   ? findMatchingItems(items, String(val), 8)
                   : [];
@@ -421,6 +553,18 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
               }
 
               if (col === 'ItemName') {
+                if (activeTab === 'PurchaseOrder') {
+                  return (
+                    <div key={col} className="space-y-1.5">
+                      <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                        {col} (dari Request)
+                      </label>
+                      <div className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold bg-slate-100 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">
+                        {val || '-'}
+                      </div>
+                    </div>
+                  );
+                }
                 const nameSuggestions = isTransactionTab && focusedField === 'ItemName' && String(val).trim().length >= 2
                   ? findMatchingItems(items, String(val), 8)
                   : [];
@@ -468,11 +612,13 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                 );
               }
 
-              if (col === 'Remark') {
+              if (col === 'Remark' || col === 'Address') {
                 return (
                   <div key={col} className="space-y-1.5">
                     <div className="flex justify-between items-center">
-                      <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">{col}</label>
+                      <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                        {DEFAULT_COLUMN_LABELS[col] || col}
+                      </label>
                       <span className="text-[10px] font-medium text-slate-400">
                         Wrap Text
                       </span>
@@ -481,8 +627,81 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                       rows={2}
                       value={val}
                       onChange={(e) => handleSingleFieldChange(col, e.target.value)}
-                      placeholder="Enter remark or details..."
+                      placeholder={col === 'Address' ? 'Masukkan alamat lengkap...' : 'Enter remark or details...'}
                       className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition whitespace-pre-wrap break-words resize-y min-h-[50px]"
+                    />
+                  </div>
+                );
+              }
+
+              if (col === 'Supplier') {
+                const matchedSup = findSupplierByName(suppliers, val);
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      <i className="fa-solid fa-building mr-1 text-amber-500"></i> Vendor Name (Supplier)
+                    </label>
+                    <input
+                      type="text"
+                      list="suppliers-datalist"
+                      value={val}
+                      onChange={(e) => handleSingleFieldChange(col, e.target.value)}
+                      placeholder="Pilih atau ketik Vendor Name..."
+                      className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition"
+                    />
+                    {activeTab === 'PurchaseOrder' && matchedSup && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-900 dark:text-emerald-200 space-y-0.5">
+                        <p className="font-bold text-emerald-700 dark:text-emerald-300">
+                          <i className="fa-solid fa-circle-check mr-1"></i> Auto-isi ke Form PO:
+                        </p>
+                        <p>{[matchedSup.Address, matchedSup.City].filter(Boolean).join(', ') || '-'}</p>
+                        <p>Contact: {matchedSup.ContactPerson || '-'} • Phone: {matchedSup.Phone || '-'} • Email: {matchedSup.Email || '-'}</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (col === 'PlaceOfDelivery') {
+                const matchedDest = findShipDestinationByName(shipDestinations, val);
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      <i className="fa-solid fa-map-location-dot mr-1 text-sky-500"></i> Ship Destination
+                    </label>
+                    <input
+                      type="text"
+                      list="ship-destinations-datalist"
+                      value={val}
+                      onChange={(e) => handleSingleFieldChange(col, e.target.value)}
+                      placeholder="Pilih atau ketik Ship Destination..."
+                      className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition"
+                    />
+                    {activeTab === 'PurchaseOrder' && matchedDest && (
+                      <div className="p-2.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[11px] text-sky-900 dark:text-sky-200 space-y-0.5">
+                        <p className="font-bold text-sky-700 dark:text-sky-300">
+                          <i className="fa-solid fa-circle-check mr-1"></i> Auto-isi ke Form PO:
+                        </p>
+                        <p>{matchedDest.Address || '-'}</p>
+                        <p>Contact: {matchedDest.ContactPerson || '-'} • Phone: {matchedDest.Phone || '-'} • Email: {matchedDest.Email || '-'}</p>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (col === 'Phone') {
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      <i className="fa-solid fa-phone mr-1 text-slate-400"></i> Phone / Telp
+                    </label>
+                    <input
+                      type="tel"
+                      value={val}
+                      onChange={(e) => handleSingleFieldChange(col, e.target.value)}
+                      placeholder="Contoh: 021-1234567 / 0812..."
+                      className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition"
                     />
                   </div>
                 );
@@ -551,22 +770,48 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
               }
 
               if (col === 'Role') {
+                const currentRole = val || 'Operator';
+                const targetIsPrimary = isPrimarySuperAdmin(editingRecord.Username);
+                const showSuperAdminOpt = canManageSuperAdmin || String(currentRole).toLowerCase() === 'super admin';
                 return (
                   <div key={col} className="space-y-1.5">
                     <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
                       <i className="fa-solid fa-briefcase mr-1 text-slate-400"></i> Role / Peran
                     </label>
                     <select
-                      value={val || 'Operator'}
-                      onChange={(e) => handleSingleFieldChange(col, e.target.value)}
-                      className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition cursor-pointer"
+                      value={currentRole}
+                      disabled={targetIsPrimary}
+                      onChange={(e) => {
+                        const nextRole = e.target.value;
+                        if (nextRole === 'Super Admin') {
+                          handleSingleFieldChange({
+                            Role: 'Super Admin',
+                            AccessMode: 'super_admin',
+                            EditableTabs: [...ALL_EDITABLE_MODULES],
+                            IsSuperAdmin: true,
+                          });
+                        } else if (String(currentRole).toLowerCase() === 'super admin') {
+                          handleSingleFieldChange({
+                            Role: nextRole,
+                            AccessMode: 'full_edit',
+                            EditableTabs: [...ALL_EDITABLE_MODULES],
+                            IsSuperAdmin: false,
+                          });
+                        } else {
+                          handleSingleFieldChange(col, nextRole);
+                        }
+                      }}
+                      className="w-full px-4 py-3 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-semibold focus:ring-2 focus:ring-yellow-400 outline-none bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 transition cursor-pointer disabled:opacity-60"
                     >
                       <option value="Operator">Operator</option>
                       <option value="Materialman">Materialman</option>
                       <option value="Staff">Staff</option>
                       <option value="Rig Manager">Rig Manager</option>
+                      <option value="Country Manager">Country Manager</option>
+                      <option value="Director">Director</option>
                       <option value="Viewer">Viewer</option>
                       <option value="Admin">Admin</option>
+                      {showSuperAdminOpt && <option value="Super Admin">Super Admin</option>}
                     </select>
                   </div>
                 );
@@ -603,28 +848,61 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
 
               if (col === 'Permissions') {
                 const resolved = resolveUserPermissions(editingRecord);
-                const targetIsSuper = isSuperAdmin(editingRecord.Username);
+                const targetIsPrimary = isPrimarySuperAdmin(editingRecord.Username);
+                const targetIsSuper = resolved.mode === 'super_admin';
+                const isPermLocked = targetIsPrimary || (targetIsSuper && !canManageSuperAdmin);
                 const setMode = (nextMode: AccessMode) => {
-                  if (targetIsSuper) return;
-                  if (nextMode === 'view_only') {
-                    handleSingleFieldChange({ AccessMode: 'view_only', EditableTabs: [] });
+                  if (isPermLocked) return;
+                  if (nextMode === 'super_admin') {
+                    handleSingleFieldChange({
+                      AccessMode: 'super_admin',
+                      EditableTabs: [...ALL_EDITABLE_MODULES],
+                      IsSuperAdmin: true,
+                    });
+                  } else if (nextMode === 'view_only') {
+                    handleSingleFieldChange({
+                      AccessMode: 'view_only',
+                      EditableTabs: [],
+                      IsSuperAdmin: false,
+                      ...(String(editingRecord.Role || '').toLowerCase() === 'super admin' ? { Role: 'Viewer' } : {}),
+                    });
                   } else if (nextMode === 'full_edit') {
-                    handleSingleFieldChange({ AccessMode: 'full_edit', EditableTabs: [...ALL_EDITABLE_MODULES] });
+                    handleSingleFieldChange({
+                      AccessMode: 'full_edit',
+                      EditableTabs: [...ALL_EDITABLE_MODULES],
+                      IsSuperAdmin: false,
+                      ...(String(editingRecord.Role || '').toLowerCase() === 'super admin' ? { Role: 'Admin' } : {}),
+                    });
                   } else {
                     const nextTabs = resolved.editableTabs.length > 0 ? resolved.editableTabs : ['MaterialReceive', 'MaterialIssued'];
-                    handleSingleFieldChange({ AccessMode: 'custom', EditableTabs: nextTabs });
+                    handleSingleFieldChange({
+                      AccessMode: 'custom',
+                      EditableTabs: nextTabs,
+                      IsSuperAdmin: false,
+                      ...(String(editingRecord.Role || '').toLowerCase() === 'super admin' ? { Role: 'Admin' } : {}),
+                    });
                   }
                 };
                 const toggleMod = (modKey: EditableModule) => {
-                  if (targetIsSuper) return;
+                  if (isPermLocked) return;
                   const nextTabs = resolved.editableTabs.includes(modKey)
                     ? resolved.editableTabs.filter((m) => m !== modKey)
                     : [...resolved.editableTabs, modKey];
                   handleSingleFieldChange({
                     AccessMode: nextTabs.length === 0 ? 'view_only' : 'custom',
                     EditableTabs: nextTabs,
+                    IsSuperAdmin: false,
                   });
                 };
+
+                const permOptions: { id: AccessMode; label: string; icon: string }[] = [
+                  { id: 'view_only', label: 'Hanya Lihat', icon: 'fa-eye' },
+                  { id: 'custom', label: 'Edit Pilihan', icon: 'fa-sliders' },
+                  { id: 'full_edit', label: 'Edit Semua', icon: 'fa-shield-halved' },
+                  ...((canManageSuperAdmin || targetIsSuper)
+                    ? [{ id: 'super_admin' as AccessMode, label: 'Super Admin', icon: 'fa-crown' }]
+                    : []),
+                ];
 
                 return (
                   <div key={col} className="space-y-2.5 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
@@ -633,28 +911,25 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                         <i className="fa-solid fa-user-shield mr-1.5 text-amber-500"></i> Izin Akun (Hak Edit)
                       </label>
                       {targetIsSuper && (
-                        <span className="text-[11px] font-extrabold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 rounded-lg">
-                          Super Admin (Full)
+                        <span className="text-[11px] font-extrabold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 rounded-lg inline-flex items-center gap-1">
+                          <i className="fa-solid fa-crown text-[10px]"></i>
+                          {targetIsPrimary ? 'Super Admin Utama' : 'Super Admin'}
                         </span>
                       )}
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2">
-                      {(
-                        [
-                          { id: 'view_only', label: 'Hanya Lihat', icon: 'fa-eye' },
-                          { id: 'custom', label: 'Edit Pilihan', icon: 'fa-sliders' },
-                          { id: 'full_edit', label: 'Edit Semua', icon: 'fa-shield-halved' },
-                        ] as { id: AccessMode; label: string; icon: string }[]
-                      ).map((opt) => (
+                    <div className={`grid ${permOptions.length === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'} gap-2`}>
+                      {permOptions.map((opt) => (
                         <button
                           key={opt.id}
                           type="button"
-                          disabled={targetIsSuper}
+                          disabled={isPermLocked}
                           onClick={() => setMode(opt.id)}
                           className={`py-2.5 px-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
                             resolved.mode === opt.id
-                              ? 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 border-slate-900 dark:border-amber-400 shadow-xs'
+                              ? opt.id === 'super_admin'
+                                ? 'bg-amber-400 text-slate-950 border-amber-500 shadow-xs'
+                                : 'bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950 border-slate-900 dark:border-amber-400 shadow-xs'
                               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
                           }`}
                         >
@@ -664,7 +939,7 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                       ))}
                     </div>
 
-                    {resolved.mode === 'custom' && !targetIsSuper && (
+                    {resolved.mode === 'custom' && !isPermLocked && (
                       <div className="space-y-2 pt-1">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -673,7 +948,7 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              handleSingleFieldChange({ AccessMode: 'custom', EditableTabs: [...OPERATIONAL_MODULES] })
+                              handleSingleFieldChange({ AccessMode: 'custom', EditableTabs: [...OPERATIONAL_MODULES], IsSuperAdmin: false })
                             }
                             className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                           >
@@ -731,9 +1006,10 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                 );
               }
 
+              const fieldLabel = DEFAULT_COLUMN_LABELS[col] || col;
               return (
                 <div key={col} className="space-y-1.5">
-                  <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">{col}</label>
+                  <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">{fieldLabel}</label>
                   <input
                     type={col.includes('Price') || col.includes('Stock') || col === 'Qty' ? 'number' : 'text'}
                     step={col.includes('Price') || col.includes('Stock') || col === 'Qty' ? 'any' : undefined}

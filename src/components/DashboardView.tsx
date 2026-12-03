@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RecordRow, TabName } from '../types';
-import { parseNumberValue } from '../utils/currency';
+import { convertIdrToAud, convertUsdToAud, formatAud, parseNumberValue } from '../utils/currency';
 import { getLatestSheetEditInfo } from '../utils/permissions';
 
 interface DashboardViewProps {
@@ -31,6 +31,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const totalStockQty = inventoryItems.reduce((acc, curr) => acc + parseNumberValue(curr.CurrentStock), 0);
   const totalValueUSD = inventoryItems.reduce((acc, curr) => acc + parseNumberValue(curr.TotalPriceUSD), 0);
   const totalValueIDR = inventoryItems.reduce((acc, curr) => acc + parseNumberValue(curr.TotalPriceIDR), 0);
+  const totalValueAUD = inventoryItems.reduce((acc, curr) => {
+    const explicitAud = parseNumberValue(curr.TotalPriceAUD);
+    if (explicitAud > 0) return acc + explicitAud;
+    const idr = parseNumberValue(curr.TotalPriceIDR);
+    if (idr > 0) return acc + convertIdrToAud(idr);
+    return acc + convertUsdToAud(parseNumberValue(curr.TotalPriceUSD));
+  }, 0);
 
   const needOrderItems = inventoryItems.filter(item => {
     const cur = parseNumberValue(item.CurrentStock);
@@ -61,17 +68,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         chartConfig = {
           type: 'bar',
           data: {
-            labels: ['Valuation (USD x1k)', 'Material Requests', 'Purchase Orders', 'Material Receives', 'Material Issued'],
+            labels: ['Valuation (USD x1k)', 'Valuation (AUD x1k)', 'Material Requests', 'Purchase Orders', 'Material Receives', 'Material Issued'],
             datasets: [{
               label: 'Cash Flow & Valuation Summary',
               data: [
                 totalValueUSD / 1000,
+                totalValueAUD / 1000,
                 requests.length,
                 purchaseOrders.length,
                 receives.length,
                 issued.length
               ],
-              backgroundColor: ['#eab308', '#6366f1', '#f97316', '#14b8a6', '#f43f5e'],
+              backgroundColor: ['#eab308', '#0ea5e9', '#6366f1', '#f97316', '#14b8a6', '#f43f5e'],
               borderRadius: 12
             }]
           },
@@ -122,7 +130,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
       (window as any)._erpChart = new (window as any).Chart(ctx, chartConfig);
     }
-  }, [chartView, totalValueUSD, requests, purchaseOrders, receives, issued]);
+  }, [chartView, totalValueUSD, totalValueAUD, requests, purchaseOrders, receives, issued]);
 
   return (
     <div className="space-y-6">
@@ -169,8 +177,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
-        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between hover:shadow-md transition">
+      {/* Row 1: Total Items & Total Stock Qty */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 hover:shadow-md transition">
           <div className="min-w-0">
             <p className="text-[11px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Total Items</p>
             <h3 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mt-1.5">{totalItemsCount}</h3>
@@ -179,38 +188,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Last edit: <span className="text-slate-600 dark:text-slate-300 font-bold">{itemsLastEdit?.updatedBy || 'System'}</span>
             </p>
           </div>
-          <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
             <i className="fa-solid fa-boxes-stacked"></i>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between hover:shadow-md transition">
-          <div>
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 hover:shadow-md transition">
+          <div className="min-w-0">
             <p className="text-[11px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Total Stock Qty</p>
             <h3 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mt-1.5">{totalStockQty}</h3>
           </div>
-          <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
             <i className="fa-solid fa-warehouse"></i>
           </div>
         </div>
+      </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between hover:shadow-md transition">
-          <div>
-            <p className="text-[11px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Valuation (USD)</p>
-            <h3 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mt-1.5">${totalValueUSD.toLocaleString('en-US', { minimumFractionDigits: 2 })}</h3>
+      {/* Row 2: Valuation (IDR, USD, AUD) */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 hover:shadow-md transition">
+          <div className="min-w-0">
+            <p className="text-[11px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Valuation (IDR)</p>
+            <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1.5 truncate" title={`Rp ${totalValueIDR.toLocaleString('id-ID')}`}>
+              Rp {totalValueIDR.toLocaleString('id-ID')}
+            </h3>
           </div>
-          <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
+            <i className="fa-solid fa-rupiah-sign"></i>
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 hover:shadow-md transition">
+          <div className="min-w-0">
+            <p className="text-[11px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Valuation (USD)</p>
+            <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1.5 truncate" title={`$${totalValueUSD.toLocaleString('en-US', { minimumFractionDigits: 2 })}`}>
+              ${totalValueUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </h3>
+          </div>
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
             <i className="fa-solid fa-dollar-sign"></i>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between hover:shadow-md transition">
-          <div>
-            <p className="text-[11px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Valuation (IDR)</p>
-            <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1.5">Rp {totalValueIDR.toLocaleString('id-ID')}</h3>
+        <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 hover:shadow-md transition">
+          <div className="min-w-0">
+            <p className="text-[11px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Valuation (AUD)</p>
+            <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1.5 truncate" title={formatAud(totalValueAUD)}>
+              {formatAud(totalValueAUD)}
+            </h3>
           </div>
-          <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-base sm:text-lg shadow-xs shrink-0">
-            <i className="fa-solid fa-rupiah-sign"></i>
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400 flex items-center justify-center text-sm sm:text-base font-black shadow-xs shrink-0">
+            A$
           </div>
         </div>
       </div>

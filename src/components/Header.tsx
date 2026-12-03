@@ -46,6 +46,8 @@ export const Header: React.FC<HeaderProps> = ({
     { name: 'MaterialReceive', label: 'Receives', icon: 'fa-truck-ramp-box' },
     { name: 'MaterialIssued', label: 'Issued', icon: 'fa-share-nodes' },
     { name: 'Inventory', label: 'Inventory', icon: 'fa-warehouse' },
+    { name: 'Suppliers', label: 'Suppliers', icon: 'fa-building' },
+    { name: 'ShipDestinations', label: 'Ship Destination', icon: 'fa-map-location-dot' },
     ...(showUsersTab ? [{ name: 'Users' as TabName, label: 'Users', icon: 'fa-users-gear' }] : []),
   ];
 

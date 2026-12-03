@@ -16,6 +16,7 @@ interface MultiRecordModalProps {
   multiRows: RecordRow[];
   setMultiRows: React.Dispatch<React.SetStateAction<RecordRow[]>>;
   items?: RecordRow[];
+  canManageSuperAdmin?: boolean;
   onClose: () => void;
   onSave: () => void;
   handleMultiRowChange: (index: number, field: string | Record<string, any>, val?: any) => void;
@@ -28,6 +29,7 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
   multiRows,
   setMultiRows,
   items = [],
+  canManageSuperAdmin = false,
   onClose,
   onSave,
   handleMultiRowChange,
@@ -186,14 +188,14 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                         );
                       }
 
-                      if (col === 'Remark') {
+                      if (col === 'Remark' || col === 'Address') {
                         return (
-                          <td key={`multi-cell-${col}-${cIdx}`} className="p-2.5 min-w-[210px]">
+                          <td key={`multi-cell-${col}-${cIdx}`} className="p-2.5 min-w-[220px]">
                             <textarea
                               rows={2}
                               value={val}
                               onChange={(e) => handleMultiRowChange(idx, col, e.target.value)}
-                              placeholder="Remark"
+                              placeholder={col === 'Address' ? 'Alamat lengkap...' : 'Remark'}
                               className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-yellow-400 whitespace-pre-wrap break-words resize-y min-h-[44px]"
                             />
                           </td>
@@ -378,6 +380,7 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                               className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold outline-none"
                             >
                               <option value="Normal">Normal</option>
+                              <option value="High">High</option>
                               <option value="Urgent">Urgent</option>
                             </select>
                           </td>
@@ -389,15 +392,30 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                           <td key={`multi-cell-${col}-${cIdx}`} className="p-2">
                             <select
                               value={val || 'Operator'}
-                              onChange={(e) => handleMultiRowChange(idx, col, e.target.value)}
+                              onChange={(e) => {
+                                const nextRole = e.target.value;
+                                if (nextRole === 'Super Admin') {
+                                  handleMultiRowChange(idx, {
+                                    Role: 'Super Admin',
+                                    AccessMode: 'super_admin',
+                                    EditableTabs: [...ALL_EDITABLE_MODULES],
+                                    IsSuperAdmin: true,
+                                  });
+                                } else {
+                                  handleMultiRowChange(idx, col, nextRole);
+                                }
+                              }}
                               className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold outline-none"
                             >
                               <option value="Operator">Operator</option>
                               <option value="Materialman">Materialman</option>
                               <option value="Staff">Staff</option>
                               <option value="Rig Manager">Rig Manager</option>
+                              <option value="Country Manager">Country Manager</option>
+                              <option value="Director">Director</option>
                               <option value="Viewer">Viewer</option>
                               <option value="Admin">Admin</option>
+                              {canManageSuperAdmin && <option value="Super Admin">Super Admin</option>}
                             </select>
                           </td>
                         );
@@ -446,7 +464,9 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                       if (col === 'Permissions') {
                         const resolved = resolveUserPermissions(r);
                         const selectVal =
-                          resolved.mode === 'view_only'
+                          resolved.mode === 'super_admin'
+                            ? 'super_admin'
+                            : resolved.mode === 'view_only'
                             ? 'view_only'
                             : resolved.mode === 'full_edit'
                             ? 'full_edit'
@@ -457,12 +477,18 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                               value={selectVal}
                               onChange={(e) => {
                                 const choice = e.target.value;
-                                if (choice === 'view_only') {
-                                  handleMultiRowChange(idx, { AccessMode: 'view_only', EditableTabs: [] });
+                                if (choice === 'super_admin') {
+                                  handleMultiRowChange(idx, {
+                                    AccessMode: 'super_admin',
+                                    EditableTabs: [...ALL_EDITABLE_MODULES],
+                                    IsSuperAdmin: true,
+                                  });
+                                } else if (choice === 'view_only') {
+                                  handleMultiRowChange(idx, { AccessMode: 'view_only', EditableTabs: [], IsSuperAdmin: false });
                                 } else if (choice === 'full_edit') {
-                                  handleMultiRowChange(idx, { AccessMode: 'full_edit', EditableTabs: [...ALL_EDITABLE_MODULES] });
+                                  handleMultiRowChange(idx, { AccessMode: 'full_edit', EditableTabs: [...ALL_EDITABLE_MODULES], IsSuperAdmin: false });
                                 } else {
-                                  handleMultiRowChange(idx, { AccessMode: 'custom', EditableTabs: [...OPERATIONAL_MODULES] });
+                                  handleMultiRowChange(idx, { AccessMode: 'custom', EditableTabs: [...OPERATIONAL_MODULES], IsSuperAdmin: false });
                                 }
                               }}
                               className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold outline-none cursor-pointer"
@@ -470,6 +496,9 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                               <option value="view_only" className="dark:bg-slate-800">Hanya Lihat (View Only)</option>
                               <option value="operational" className="dark:bg-slate-800">Edit Operasional</option>
                               <option value="full_edit" className="dark:bg-slate-800">Edit Semua (Full)</option>
+                              {canManageSuperAdmin && (
+                                <option value="super_admin" className="dark:bg-slate-800">Super Admin</option>
+                              )}
                             </select>
                           </td>
                         );
@@ -502,7 +531,14 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                       return (
                         <td key={`multi-cell-${col}-${cIdx}`} className="p-2">
                           <input
-                            type={col.includes('Price') || col.includes('Stock') || col === 'Qty' ? 'number' : 'text'}
+                            type={col.includes('Price') || col.includes('Stock') || col === 'Qty' ? 'number' : col === 'Phone' ? 'tel' : 'text'}
+                            list={
+                              col === 'Supplier'
+                                ? 'suppliers-datalist'
+                                : col === 'PlaceOfDelivery'
+                                ? 'ship-destinations-datalist'
+                                : undefined
+                            }
                             value={val}
                             onChange={(e) => handleMultiRowChange(idx, col, e.target.value)}
                             className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-yellow-400"

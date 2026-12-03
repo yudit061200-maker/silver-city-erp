@@ -455,13 +455,15 @@ export async function saveChunkedFirestore(
   const itemCount = Array.isArray(storeObj.items) ? storeObj.items.length : 0;
   const ts = storeObj.lastUpdated || Date.now();
 
-  // Compact ~1.8 KB manifest in erp/main_store
+  // Compact manifest in erp/main_store
   const mainManifest = sanitize({
     storageMode: 'bucketed_v1',
     bucketCounts: nextBucketCounts,
     bucketHashes: nextBucketHashes,
     itemCount,
     users: sanitize(storeObj.users || []),
+    suppliers: sanitize(storeObj.suppliers || []),
+    shipDestinations: sanitize(storeObj.shipDestinations || []),
     companyHeader: sanitize(storeObj.companyHeader || {}),
     savedDocHeaders: sanitize(storeObj.savedDocHeaders || {}),
     customColHeaders: sanitize(storeObj.customColHeaders || {}),

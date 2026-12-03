@@ -1,4 +1,5 @@
 export const DEFAULT_EXCHANGE_RATE = 16000; // Kurs standar: 1 USD = Rp 16.000
+export const DEFAULT_AUD_IDR_RATE = 10500; // Kurs standar: 1 AUD = Rp 10.500
 
 export const parseNumberValue = (val: any): number => {
   if (typeof val === 'number') return isNaN(val) ? 0 : val;
@@ -7,6 +8,33 @@ export const parseNumberValue = (val: any): number => {
   const cleaned = String(val).replace(/[^0-9.-]/g, '');
   const num = parseFloat(cleaned);
   return isNaN(num) ? 0 : num;
+};
+
+export const convertIdrToAud = (
+  idr: number,
+  audIdrRate: number = DEFAULT_AUD_IDR_RATE
+): number => {
+  const safeIdr = parseNumberValue(idr);
+  if (!safeIdr || !audIdrRate) return 0;
+  return parseFloat((safeIdr / audIdrRate).toFixed(2));
+};
+
+export const convertUsdToAud = (
+  usd: number,
+  usdIdrRate: number = DEFAULT_EXCHANGE_RATE,
+  audIdrRate: number = DEFAULT_AUD_IDR_RATE
+): number => {
+  const safeUsd = parseNumberValue(usd);
+  if (!safeUsd || !audIdrRate) return 0;
+  return parseFloat(((safeUsd * usdIdrRate) / audIdrRate).toFixed(2));
+};
+
+export const formatAud = (val: number): string => {
+  const num = parseNumberValue(val);
+  return `A$${num.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 };
 
 export const processPriceUpdates = (

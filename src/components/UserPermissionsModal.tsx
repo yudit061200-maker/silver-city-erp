@@ -8,18 +8,20 @@ import {
 import {
   ALL_EDITABLE_MODULES,
   OPERATIONAL_MODULES,
-  isSuperAdmin,
+  isPrimarySuperAdmin,
   resolveUserPermissions,
 } from '../utils/permissions';
 
 interface UserPermissionsModalProps {
   userRow: RecordRow | null;
+  canManageSuperAdmin?: boolean;
   onClose: () => void;
   onSave: (userRow: RecordRow, mode: AccessMode, editableTabs: EditableModule[]) => void;
 }
 
 export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
   userRow,
+  canManageSuperAdmin = false,
   onClose,
   onSave,
 }) => {
@@ -36,7 +38,9 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
   if (!userRow) return null;
 
   const targetUsername = String(userRow.Username || userRow.username || '');
-  const targetIsSuperAdmin = isSuperAdmin(targetUsername);
+  const targetIsPrimarySuper = isPrimarySuperAdmin(targetUsername);
+  const targetCurrentlySuper = resolveUserPermissions(userRow).mode === 'super_admin';
+  const isLocked = targetIsPrimarySuper || (targetCurrentlySuper && !canManageSuperAdmin);
 
   const toggleModule = (modKey: EditableModule) => {
     setEditableTabs((prev) =>
@@ -46,13 +50,23 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (targetIsSuperAdmin) {
-      onSave(userRow, 'full_edit', [...ALL_EDITABLE_MODULES]);
+    if (targetIsPrimarySuper) {
+      onSave(userRow, 'super_admin', [...ALL_EDITABLE_MODULES]);
+      return;
+    }
+    if (isLocked) {
+      onClose();
       return;
     }
     const finalMode: AccessMode =
       mode === 'custom' && editableTabs.length === 0 ? 'view_only' : mode;
-    onSave(userRow, finalMode, finalMode === 'full_edit' ? [...ALL_EDITABLE_MODULES] : editableTabs);
+    onSave(
+      userRow,
+      finalMode,
+      finalMode === 'full_edit' || finalMode === 'super_admin'
+        ? [...ALL_EDITABLE_MODULES]
+        : editableTabs
+    );
   };
 
   return (
@@ -92,7 +106,7 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
 
         {/* Body */}
         <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-grow">
-          {targetIsSuperAdmin && (
+          {targetIsPrimarySuper && (
             <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-sm text-amber-900 dark:text-amber-200 flex items-start gap-3">
               <i className="fa-solid fa-crown text-amber-500 text-base mt-0.5"></i>
               <div>
@@ -104,15 +118,27 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
             </div>
           )}
 
+          {!targetIsPrimarySuper && targetCurrentlySuper && !canManageSuperAdmin && (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-sm text-amber-900 dark:text-amber-200 flex items-start gap-3">
+              <i className="fa-solid fa-crown text-amber-500 text-base mt-0.5"></i>
+              <div>
+                <p className="font-extrabold">Akun Super Admin</p>
+                <p className="text-xs mt-0.5">
+                  Hanya sesama Super Admin yang dapat mengubah tingkat izin akun Super Admin.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Mode Selection */}
           <div className="space-y-2.5">
             <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Pilih Tingkat Izin Akun
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className={`grid grid-cols-1 ${canManageSuperAdmin || targetCurrentlySuper ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-3`}>
               <button
                 type="button"
-                disabled={targetIsSuperAdmin}
+                disabled={isLocked}
                 onClick={() => {
                   setMode('view_only');
                   setEditableTabs([]);
@@ -139,7 +165,7 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
 
               <button
                 type="button"
-                disabled={targetIsSuperAdmin}
+                disabled={isLocked}
                 onClick={() => {
                   setMode('custom');
                   if (editableTabs.length === 0) {
@@ -168,7 +194,7 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
 
               <button
                 type="button"
-                disabled={targetIsSuperAdmin}
+                disabled={isLocked}
                 onClick={() => {
                   setMode('full_edit');
                   setEditableTabs([...ALL_EDITABLE_MODULES]);
@@ -192,11 +218,40 @@ export const UserPermissionsModal: React.FC<UserPermissionsModalProps> = ({
                   Akses penuh menambah, mengedit & menghapus semua modul.
                 </p>
               </button>
+
+              {(canManageSuperAdmin || targetCurrentlySuper) && (
+                <button
+                  type="button"
+                  disabled={isLocked}
+                  onClick={() => {
+                    setMode('super_admin');
+                    setEditableTabs([...ALL_EDITABLE_MODULES]);
+                  }}
+                  className={`p-4 rounded-2xl border-2 text-left transition cursor-pointer disabled:opacity-50 ${
+                    mode === 'super_admin'
+                      ? 'border-amber-500 dark:border-amber-400 bg-amber-50/80 dark:bg-amber-950/40 shadow-sm'
+                      : 'border-slate-200 dark:border-slate-700 hover:border-amber-300 dark:hover:border-amber-600'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-300 flex items-center justify-center text-sm">
+                      <i className="fa-solid fa-crown"></i>
+                    </span>
+                    {mode === 'super_admin' && (
+                      <i className="fa-solid fa-circle-check text-amber-500 text-base"></i>
+                    )}
+                  </div>
+                  <p className="font-black text-sm text-slate-900 dark:text-white">Super Admin</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                    Akses tertinggi: kelola seluruh modul & tambah Super Admin.
+                  </p>
+                </button>
+              )}
             </div>
           </div>
 
           {/* Module Checklist when Custom */}
-          {mode === 'custom' && !targetIsSuperAdmin && (
+          {mode === 'custom' && !isLocked && (
             <div className="space-y-3 bg-slate-50 dark:bg-slate-800/50 p-4 rounded-2xl border border-slate-200 dark:border-slate-700">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>

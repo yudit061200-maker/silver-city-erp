@@ -25,13 +25,13 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   if (!isOpen) return null;
 
   const getRecordLabel = (r: RecordRow) => {
-    const id = r.ItemID || r.RequestID || r.POID || r.ReceiveID || r.IssueID || r.Username || '#';
-    const title = r.ItemName || r.Fullname || r.Username || r.Category || '';
+    const id = r.ItemID || r.RequestID || r.POID || r.ReceiveID || r.IssueID || r.SupplierName || r.DestinationName || r.Username || '#';
+    const title = r.ItemName || r.Fullname || r.Address || r.ContactPerson || r.Username || r.Category || '';
     return { id: String(id), title: String(title) };
   };
 
   const itemTitle = recordToDelete
-    ? recordToDelete.ItemName || recordToDelete.ItemID || recordToDelete.RequestID || recordToDelete.POID || recordToDelete.ReceiveID || recordToDelete.IssueID || recordToDelete.Username || 'Record'
+    ? recordToDelete.ItemName || recordToDelete.SupplierName || recordToDelete.DestinationName || recordToDelete.ItemID || recordToDelete.RequestID || recordToDelete.POID || recordToDelete.ReceiveID || recordToDelete.IssueID || recordToDelete.Username || 'Record'
     : 'Selected Records';
 
   return (
@@ -89,7 +89,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[10px] font-bold uppercase text-slate-400">Target Record</span>
                 <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-black">
-                  {recordToDelete.ItemID || recordToDelete.RequestID || recordToDelete.POID || recordToDelete.ReceiveID || recordToDelete.IssueID || '#'}
+                  {recordToDelete.ItemID || recordToDelete.RequestID || recordToDelete.POID || recordToDelete.ReceiveID || recordToDelete.IssueID || recordToDelete.SupplierName || recordToDelete.DestinationName || recordToDelete.Username || '#'}
                 </span>
               </div>
               <p className="text-xs font-black text-slate-900 dark:text-white line-clamp-2">

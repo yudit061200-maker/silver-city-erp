@@ -22,14 +22,19 @@ import {
 
 import { LoginModal } from './components/LoginModal';
 import { processFileUpload } from './utils/fileUpload';
-import { processPriceUpdates, parseNumberValue, DEFAULT_EXCHANGE_RATE } from './utils/currency';
+import { processPriceUpdates, parseNumberValue, DEFAULT_EXCHANGE_RATE, convertIdrToAud, formatAud } from './utils/currency';
 import { matchesSearchQuery } from './utils/search';
 import { calculateIssuedStockOnHand } from './utils/stock';
 import {
   ISSUED_DEPARTMENTS,
   PO_PAYMENT_STATUSES,
+  PoPaymentStatus,
+  buildShipToHeaderFields,
+  buildVendorHeaderFields,
   calculatePoFormTotals,
   calculatePoGrandTotalById,
+  findShipDestinationByName,
+  findSupplierByName,
   formatIdrPayment,
   normalizeIssuedDepartment,
   normalizePoStatus
@@ -38,6 +43,7 @@ import { Header } from './components/Header';
 import { DashboardView } from './components/DashboardView';
 import { SingleRecordModal } from './components/SingleRecordModal';
 import { MultiRecordModal } from './components/MultiRecordModal';
+import { CreatePoFromRequestModal } from './components/CreatePoFromRequestModal';
 import { DocBlueprintModal } from './components/DocBlueprintModal';
 import { CustomHeadersModal } from './components/CustomHeadersModal';
 import { ItemDetailsModal } from './components/ItemDetailsModal';
@@ -49,16 +55,20 @@ import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { SpreadsheetSyncModal } from './components/SpreadsheetSyncModal';
 import { ExportInventoryExcelModal } from './components/ExportInventoryExcelModal';
+import { ExportDocumentsExcelModal } from './components/ExportDocumentsExcelModal';
+import { DocumentExportType } from './utils/exportDocumentsExcel';
 import { UserPermissionsModal } from './components/UserPermissionsModal';
 import { RackQrModal, RackQrModalMode } from './components/RackQrModal';
 import {
   ALL_EDITABLE_MODULES,
   buildPermissionFields,
   canEditTab,
+  canManageSuperAdmin,
   canManageUsers,
   getLatestSheetEditInfo,
   getPermissionSummary,
-  isSuperAdmin,
+  isPrimarySuperAdmin,
+  isSuperAdminRecord,
   isViewOnlyAccount,
   resolveUserPermissions
 } from './utils/permissions';
@@ -167,6 +177,8 @@ export default function App() {
   const [receives, setReceives] = useState<RecordRow[]>(initialReceives);
   const [issued, setIssued] = useState<RecordRow[]>(initialIssued);
   const [users, setUsers] = useState<RecordRow[]>(initialUsers);
+  const [suppliers, setSuppliers] = useState<RecordRow[]>([]);
+  const [shipDestinations, setShipDestinations] = useState<RecordRow[]>([]);
 
   const [companyHeader, setCompanyHeader] = useState<CompanyHeader>({
     companyName: 'PT. SILVER CITY DRILLING',
@@ -185,6 +197,14 @@ export default function App() {
   const [isFirestoreQuotaBlocked, setIsFirestoreQuotaBlocked] = useState<boolean>(() => isFirestoreQuotaExceeded());
   const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
   const [isExportExcelModalOpen, setIsExportExcelModalOpen] = useState<boolean>(false);
+  const [docExportExcelModalType, setDocExportExcelModalType] = useState<DocumentExportType | null>(null);
+  const [isCreatePoModalOpen, setIsCreatePoModalOpen] = useState<boolean>(false);
+  const tableTopScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const tableTopScrollSpacerRef = React.useRef<HTMLDivElement | null>(null);
+  const tableBodyScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const tableElRef = React.useRef<HTMLTableElement | null>(null);
+  const isSyncingTableScrollRef = React.useRef<boolean>(false);
+  const [hasTableHorizontalOverflow, setHasTableHorizontalOverflow] = useState<boolean>(false);
   const [revealedPasswordRows, setRevealedPasswordRows] = useState<Record<string, boolean>>({});
   const [permissionEditingUser, setPermissionEditingUser] = useState<RecordRow | null>(null);
   const [urlRackParam, setUrlRackParam] = useState<string | null>(() => {
@@ -253,6 +273,7 @@ export default function App() {
       ) || null
     : null;
   const activeUserPermissions = resolveUserPermissions(currentUserRecord, currentUser);
+  const isCurrentUserSuperAdmin = canManageSuperAdmin(activeUserPermissions, currentUser?.username);
   const canAccessUsers = canManageUsers(activeUserPermissions, currentUser?.username);
   const isAccountViewOnly = isViewOnlyAccount(activeUserPermissions, currentUser?.username);
   const canEditCurrentTab = canEditTab(activeTab, activeUserPermissions, currentUser?.username);
@@ -282,7 +303,10 @@ export default function App() {
     };
   };
 
-  const getColLabel = (col: string) => customColHeaders[col] || DEFAULT_COLUMN_LABELS[col] || col;
+  const getColLabel = (col: string) =>
+    customColHeaders[col] ||
+    (activeTab === 'PurchaseOrder' && col === 'RequestID' ? 'No. MREQ' : DEFAULT_COLUMN_LABELS[col]) ||
+    col;
 
   const isFirestoreHydratedRef = React.useRef<boolean>(false);
   const latestAppliedUpdatedRef = React.useRef<number>(0);
@@ -311,6 +335,8 @@ export default function App() {
     receives,
     issued,
     users,
+    suppliers,
+    shipDestinations,
     companyHeader,
     savedDocHeaders,
     customColHeaders
@@ -324,11 +350,13 @@ export default function App() {
       receives,
       issued,
       users,
+      suppliers,
+      shipDestinations,
       companyHeader,
       savedDocHeaders,
       customColHeaders
     };
-  }, [items, requests, purchaseOrders, receives, issued, users, companyHeader, savedDocHeaders, customColHeaders]);
+  }, [items, requests, purchaseOrders, receives, issued, users, suppliers, shipDestinations, companyHeader, savedDocHeaders, customColHeaders]);
 
   // Purge any stale legacy localStorage ERP data on mount
   useEffect(() => {
@@ -377,6 +405,14 @@ export default function App() {
     if (Array.isArray(store.users)) {
       setUsers(store.users);
       latestStoreRef.current.users = store.users;
+    }
+    if (Array.isArray(store.suppliers)) {
+      setSuppliers(store.suppliers);
+      latestStoreRef.current.suppliers = store.suppliers;
+    }
+    if (Array.isArray(store.shipDestinations)) {
+      setShipDestinations(store.shipDestinations);
+      latestStoreRef.current.shipDestinations = store.shipDestinations;
     }
     if (store.companyHeader) {
       setCompanyHeader(store.companyHeader);
@@ -429,6 +465,8 @@ export default function App() {
       receives: latestStoreRef.current.receives,
       issued: latestStoreRef.current.issued,
       users: latestStoreRef.current.users,
+      suppliers: latestStoreRef.current.suppliers,
+      shipDestinations: latestStoreRef.current.shipDestinations,
       companyHeader: latestStoreRef.current.companyHeader,
       savedDocHeaders: latestStoreRef.current.savedDocHeaders,
       customColHeaders: latestStoreRef.current.customColHeaders,
@@ -447,6 +485,8 @@ export default function App() {
       receives: overrideStore?.receives !== undefined ? overrideStore.receives : baseStore.receives,
       issued: overrideStore?.issued !== undefined ? overrideStore.issued : baseStore.issued,
       users: overrideStore?.users !== undefined ? overrideStore.users : baseStore.users,
+      suppliers: overrideStore?.suppliers !== undefined ? overrideStore.suppliers : baseStore.suppliers,
+      shipDestinations: overrideStore?.shipDestinations !== undefined ? overrideStore.shipDestinations : baseStore.shipDestinations,
       companyHeader: overrideStore?.companyHeader || baseStore.companyHeader,
       savedDocHeaders: overrideStore?.savedDocHeaders || baseStore.savedDocHeaders,
       customColHeaders: overrideStore?.customColHeaders || baseStore.customColHeaders,
@@ -682,6 +722,8 @@ export default function App() {
           receives: latestStoreRef.current.receives,
           issued: latestStoreRef.current.issued,
           users: latestStoreRef.current.users,
+          suppliers: latestStoreRef.current.suppliers,
+          shipDestinations: latestStoreRef.current.shipDestinations,
           companyHeader: latestStoreRef.current.companyHeader,
           savedDocHeaders: latestStoreRef.current.savedDocHeaders,
           customColHeaders: latestStoreRef.current.customColHeaders,
@@ -846,6 +888,8 @@ export default function App() {
           receives: latestStoreRef.current.receives,
           issued: latestStoreRef.current.issued,
           users: latestStoreRef.current.users,
+          suppliers: latestStoreRef.current.suppliers,
+          shipDestinations: latestStoreRef.current.shipDestinations,
           companyHeader: latestStoreRef.current.companyHeader,
           savedDocHeaders: latestStoreRef.current.savedDocHeaders,
           customColHeaders: latestStoreRef.current.customColHeaders,
@@ -934,6 +978,7 @@ export default function App() {
 
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [printDocId, setPrintDocId] = useState('');
+  const printDocIdRef = React.useRef('');
   const [printDocHeader, setPrintDocHeader] = useState<DocHeader>({});
   const [printDocItems, setPrintDocItems] = useState<RecordRow[]>([]);
 
@@ -1046,13 +1091,31 @@ export default function App() {
       return;
     }
 
-    const targetUsername = String(currentUsers[targetIdx].Username ?? currentUsers[targetIdx].username ?? '');
-    const effectiveFields = isSuperAdmin(targetUsername)
-      ? buildPermissionFields('full_edit', [...ALL_EDITABLE_MODULES])
+    const targetUser = currentUsers[targetIdx];
+    const targetUsername = String(targetUser.Username ?? targetUser.username ?? '');
+    const targetIsPrimary = isPrimarySuperAdmin(targetUsername);
+    const targetWasSuper = isSuperAdminRecord(targetUser);
+
+    if (!targetIsPrimary && (mode === 'super_admin' || targetWasSuper) && !isCurrentUserSuperAdmin) {
+      showToast('Hanya Super Admin yang dapat menambahkan atau mengubah akun Super Admin.', 'error');
+      setPermissionEditingUser(null);
+      return;
+    }
+
+    const effectiveFields = targetIsPrimary
+      ? buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES])
       : buildPermissionFields(mode, editableTabs);
 
+    const updatedRole =
+      !targetIsPrimary &&
+      mode !== 'super_admin' &&
+      String(targetUser.Role || '').trim().toLowerCase() === 'super admin'
+        ? (mode === 'view_only' ? 'Viewer' : 'Admin')
+        : targetUser.Role;
+
     currentUsers[targetIdx] = {
-      ...currentUsers[targetIdx],
+      ...targetUser,
+      Role: updatedRole,
       ...effectiveFields,
       ...getEditorStamp()
     };
@@ -1083,6 +1146,8 @@ export default function App() {
       case 'PurchaseOrder': return purchaseOrders;
       case 'MaterialReceive': return receives;
       case 'MaterialIssued': return issued;
+      case 'Suppliers': return suppliers;
+      case 'ShipDestinations': return shipDestinations;
       case 'Users': return users;
       case 'Inventory': {
         return items.map(item => {
@@ -1122,6 +1187,7 @@ export default function App() {
             UnitPriceUSD: priceUSD,
             UnitPriceIDR: priceIDR,
             TotalPriceUSD: (currentStock * priceUSD).toFixed(2),
+            TotalPriceAUD: convertIdrToAud(currentStock * priceIDR).toFixed(2),
             TotalPriceIDR: (currentStock * priceIDR).toFixed(0)
           };
         });
@@ -1143,6 +1209,10 @@ export default function App() {
         return latestStoreRef.current.receives;
       case 'MaterialIssued':
         return latestStoreRef.current.issued;
+      case 'Suppliers':
+        return latestStoreRef.current.suppliers;
+      case 'ShipDestinations':
+        return latestStoreRef.current.shipDestinations;
       case 'Users':
         return latestStoreRef.current.users;
       default:
@@ -1161,6 +1231,8 @@ export default function App() {
     let newReceives = latestStoreRef.current.receives;
     let newIssued = latestStoreRef.current.issued;
     let newUsers = latestStoreRef.current.users;
+    let newSuppliers = latestStoreRef.current.suppliers;
+    let newShipDestinations = latestStoreRef.current.shipDestinations;
 
     switch (tab) {
       case 'ItemList':
@@ -1184,6 +1256,14 @@ export default function App() {
         newIssued = updated;
         setIssued(updated);
         break;
+      case 'Suppliers':
+        newSuppliers = updated;
+        setSuppliers(updated);
+        break;
+      case 'ShipDestinations':
+        newShipDestinations = updated;
+        setShipDestinations(updated);
+        break;
       case 'Users':
         newUsers = updated;
         setUsers(updated);
@@ -1199,7 +1279,9 @@ export default function App() {
       purchaseOrders: newPOs,
       receives: newReceives,
       issued: newIssued,
-      users: newUsers
+      users: newUsers,
+      suppliers: newSuppliers,
+      shipDestinations: newShipDestinations
     };
 
     const immediateTs = Math.max(Date.now(), latestAppliedUpdatedRef.current + 1);
@@ -1213,6 +1295,8 @@ export default function App() {
       receives: newReceives,
       issued: newIssued,
       users: newUsers,
+      suppliers: newSuppliers,
+      shipDestinations: newShipDestinations,
       companyHeader: latestStoreRef.current.companyHeader,
       savedDocHeaders: latestStoreRef.current.savedDocHeaders,
       customColHeaders: latestStoreRef.current.customColHeaders,
@@ -1227,7 +1311,9 @@ export default function App() {
         pos: newPOs,
         receives: newReceives,
         issued: newIssued,
-        users: newUsers
+        users: newUsers,
+        suppliers: newSuppliers,
+        shipDestinations: newShipDestinations
       },
       syncOptions
     );
@@ -1235,19 +1321,28 @@ export default function App() {
 
   const getDisplayColumns = (): string[] => {
     const original = TAB_SCHEMAS[activeTab] || [];
-    if (currentViewMode === 'report' || activeTab === 'Users') return original;
+    if (
+      currentViewMode === 'report' ||
+      activeTab === 'Users' ||
+      activeTab === 'Suppliers' ||
+      activeTab === 'ShipDestinations'
+    ) {
+      return original;
+    }
     if (activeTab === 'ItemList') return ['ItemID', 'ItemName', 'Category', 'Location', 'Photo', 'UpdatedBy'];
     if (activeTab === 'Inventory') return ['ItemID', 'ItemName', 'UoM', 'LastStock', 'StockIn', 'StockOut', 'CurrentStock', 'Status', 'Location', 'UpdatedBy'];
     
     if (['MaterialRequest', 'PurchaseOrder', 'MaterialReceive', 'MaterialIssued'].includes(activeTab)) {
       const primary = original[0];
       const cols = [primary];
+      if (original.includes('RequestID') && primary !== 'RequestID') cols.push('RequestID');
       if (original.includes('Date')) cols.push('Date');
       if (original.includes('ItemID')) cols.push('ItemID');
       if (original.includes('ItemName')) cols.push('ItemName');
       if (original.includes('Qty')) cols.push('Qty');
       if (original.includes('UoM')) cols.push('UoM');
       if (original.includes('Supplier')) cols.push('Supplier');
+      if (original.includes('PlaceOfDelivery')) cols.push('PlaceOfDelivery');
       if (original.includes('Department')) cols.push('Department');
       if (original.includes('Status')) cols.push('Status');
       if (original.includes('Payment')) cols.push('Payment');
@@ -1301,6 +1396,78 @@ export default function App() {
   const maxPages = Math.ceil(totalEntries / rowsPerPage) || 1;
   const startIdx = (currentPage - 1) * rowsPerPage;
   const pageData = filteredData.slice(startIdx, startIdx + rowsPerPage);
+
+  const isDocumentReportTab =
+    currentViewMode === 'report' &&
+    ['MaterialRequest', 'PurchaseOrder', 'MaterialReceive', 'MaterialIssued'].includes(activeTab);
+
+  const reportDocIds: string[] = [];
+  if (isDocumentReportTab) {
+    const pk = (TAB_SCHEMAS[activeTab] || [])[0];
+    const seenIds = new Set<string>();
+    filteredData.forEach((row) => {
+      const rawId = String(row[pk] ?? '').trim();
+      if (!rawId) return;
+      const norm = rawId.toLowerCase();
+      if (!seenIds.has(norm)) {
+        seenIds.add(norm);
+        reportDocIds.push(rawId);
+      }
+    });
+  }
+  const reportTotalDocs = reportDocIds.length;
+  const reportRowsPerPage = Math.max(rowsPerPage, 20);
+  const reportMaxPages = Math.ceil(reportTotalDocs / reportRowsPerPage) || 1;
+  const reportStartIdx = (currentPage - 1) * reportRowsPerPage;
+  const reportPageDocIds = reportDocIds.slice(reportStartIdx, reportStartIdx + reportRowsPerPage);
+
+  useEffect(() => {
+    const bodyEl = tableBodyScrollRef.current;
+    const topEl = tableTopScrollRef.current;
+    const spacerEl = tableTopScrollSpacerRef.current;
+    const tblEl = tableElRef.current;
+    if (!bodyEl || !topEl || !spacerEl) return;
+
+    const updateTopScrollbar = () => {
+      const maxScroll = Math.max(0, bodyEl.scrollWidth - bodyEl.clientWidth);
+      const overflow = maxScroll > 2;
+      setHasTableHorizontalOverflow(overflow);
+      if (overflow) {
+        const topWidth = topEl.clientWidth || bodyEl.clientWidth;
+        spacerEl.style.width = `${topWidth + maxScroll}px`;
+      } else {
+        spacerEl.style.width = '0px';
+      }
+    };
+
+    updateTopScrollbar();
+    const rafId = window.requestAnimationFrame(updateTopScrollbar);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateTopScrollbar);
+      observer.observe(bodyEl);
+      if (tblEl) observer.observe(tblEl);
+      observer.observe(topEl);
+    }
+    window.addEventListener('resize', updateTopScrollbar);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (observer) observer.disconnect();
+      window.removeEventListener('resize', updateTopScrollbar);
+    };
+  }, [activeTab, currentViewMode, pageData.length, rowsPerPage, customColHeaders]);
+
+  useEffect(() => {
+    if (tableBodyScrollRef.current) {
+      tableBodyScrollRef.current.scrollTop = 0;
+      tableBodyScrollRef.current.scrollLeft = 0;
+    }
+    if (tableTopScrollRef.current) {
+      tableTopScrollRef.current.scrollLeft = 0;
+    }
+  }, [activeTab, currentPage, currentViewMode]);
 
   const canMultiDelete = canEditCurrentTab;
   const activeSheetLastEdit = getLatestSheetEditInfo(rawData);
@@ -1368,6 +1535,10 @@ export default function App() {
   const openSingleModal = (editRecord?: RecordRow, index?: number) => {
     flushPendingSync();
     if (!requireEditPermission()) return;
+    if (!editRecord && activeTab === 'PurchaseOrder') {
+      setIsCreatePoModalOpen(true);
+      return;
+    }
     if (editRecord) {
       const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0] || 'ID';
       setEditingOriginalRecord(editRecord);
@@ -1426,6 +1597,31 @@ export default function App() {
     setIsSingleModalOpen(true);
   };
 
+  const openAddSuperAdminModal = () => {
+    flushPendingSync();
+    if (!requireEditPermission('Users')) return;
+    if (!isCurrentUserSuperAdmin) {
+      showToast('Hanya Super Admin yang dapat menambahkan akun Super Admin baru.', 'error');
+      return;
+    }
+    const stamp = getEditorStamp();
+    setEditingOriginalRecord(null);
+    setEditingOriginalPrimaryKey('');
+    setEditingRecord({
+      Username: '',
+      Email: '',
+      Password: '',
+      Role: 'Super Admin',
+      Fullname: '',
+      ...buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES]),
+      UpdatedBy: stamp.UpdatedBy,
+      UpdatedAt: stamp.UpdatedAt,
+      UpdatedAtISO: stamp.UpdatedAtISO,
+    });
+    setEditingRowIndex(null);
+    setIsSingleModalOpen(true);
+  };
+
   const handleSheetCellChange = (
     rowObjOrIndex: RecordRow | number,
     columnKeyOrObject: string | Record<string, any>,
@@ -1452,6 +1648,25 @@ export default function App() {
 
     const prevRow = currentData[targetIdx];
     let row = { ...prevRow, ...updates };
+
+    if (activeTab === 'Users' && 'Role' in updates) {
+      const targetUserName = String(prevRow.Username ?? prevRow.username ?? '');
+      const prevWasSuper = isSuperAdminRecord(prevRow);
+      const nextIsSuper = String(updates.Role || '').trim().toLowerCase() === 'super admin';
+      if (isPrimarySuperAdmin(targetUserName)) {
+        showToast('Role akun Super Admin Utama tidak dapat diubah.', 'error');
+        return;
+      }
+      if ((nextIsSuper || prevWasSuper) && !isCurrentUserSuperAdmin) {
+        showToast('Hanya Super Admin yang dapat mengubah status Super Admin.', 'error');
+        return;
+      }
+      if (nextIsSuper) {
+        Object.assign(row, buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES]));
+      } else if (prevWasSuper) {
+        Object.assign(row, buildPermissionFields('full_edit', [...ALL_EDITABLE_MODULES]));
+      }
+    }
 
     if ('ItemID' in updates) {
       const itemVal = updates['ItemID'];
@@ -1562,6 +1777,36 @@ export default function App() {
           }
         }
       }
+
+      if (('Supplier' in updates || 'PlaceOfDelivery' in updates) && poidStr) {
+        const nextSup = String(row.Supplier || '').trim();
+        const nextDest = String(row.PlaceOfDelivery || '').trim();
+        currentData.forEach((r, idx) => {
+          if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
+            currentData[idx] = {
+              ...currentData[idx],
+              ...('Supplier' in updates ? { Supplier: nextSup } : {}),
+              ...('PlaceOfDelivery' in updates ? { PlaceOfDelivery: nextDest } : {}),
+            };
+          }
+        });
+        const existingHdr = latestStoreRef.current.savedDocHeaders[poidStr] || {};
+        const nextHdr: Record<string, any> = {
+          ...existingHdr,
+          ...('Supplier' in updates
+            ? buildVendorHeaderFields(nextSup, latestStoreRef.current.suppliers, existingHdr)
+            : {}),
+          ...('PlaceOfDelivery' in updates
+            ? buildShipToHeaderFields(nextDest, latestStoreRef.current.shipDestinations, existingHdr)
+            : {}),
+        };
+        const updatedDocHeaders = {
+          ...latestStoreRef.current.savedDocHeaders,
+          [poidStr]: nextHdr,
+        };
+        setSavedDocHeaders(updatedDocHeaders);
+        latestStoreRef.current.savedDocHeaders = updatedDocHeaders;
+      }
     }
 
     const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0];
@@ -1611,9 +1856,16 @@ export default function App() {
     flushPendingSync();
     if (!requireEditPermission()) return;
     const item = rowObj || filteredData[globalRowIndex] || getRawDataForTab(activeTab)[globalRowIndex];
-    if (activeTab === 'Users' && item && isSuperAdmin(String(item.Username ?? item.username ?? ''))) {
-      showToast('Akun Super Admin (yudit061200) tidak dapat dihapus.', 'error');
-      return;
+    if (activeTab === 'Users' && item) {
+      const targetUsername = String(item.Username ?? item.username ?? '');
+      if (isPrimarySuperAdmin(targetUsername)) {
+        showToast('Akun Super Admin Utama (yudit061200) tidak dapat dihapus.', 'error');
+        return;
+      }
+      if (isSuperAdminRecord(item) && !isCurrentUserSuperAdmin) {
+        showToast('Hanya sesama Super Admin yang dapat menghapus akun Super Admin.', 'error');
+        return;
+      }
     }
     setRecordToDelete(item || null);
     setDeleteRowIndex(globalRowIndex);
@@ -1685,12 +1937,22 @@ export default function App() {
       return;
     }
 
-    if (activeTab === 'Users' && isSuperAdmin(String(targetItem.Username ?? targetItem.username ?? ''))) {
-      showToast('Akun Super Admin (yudit061200) tidak dapat dihapus.', 'error');
-      setIsDeleteModalOpen(false);
-      setRecordToDelete(null);
-      setDeleteRowIndex(null);
-      return;
+    if (activeTab === 'Users') {
+      const targetUsername = String(targetItem.Username ?? targetItem.username ?? '');
+      if (isPrimarySuperAdmin(targetUsername)) {
+        showToast('Akun Super Admin Utama (yudit061200) tidak dapat dihapus.', 'error');
+        setIsDeleteModalOpen(false);
+        setRecordToDelete(null);
+        setDeleteRowIndex(null);
+        return;
+      }
+      if (isSuperAdminRecord(targetItem) && !isCurrentUserSuperAdmin) {
+        showToast('Hanya sesama Super Admin yang dapat menghapus akun Super Admin.', 'error');
+        setIsDeleteModalOpen(false);
+        setRecordToDelete(null);
+        setDeleteRowIndex(null);
+        return;
+      }
     }
 
     const targetTab = (activeTab === 'Inventory') ? 'ItemList' : activeTab;
@@ -1736,7 +1998,12 @@ export default function App() {
     const selectedRecords = selectedRowIndices
       .map(idx => filteredData[idx])
       .filter((r): r is RecordRow => r !== undefined && r !== null)
-      .filter(r => !(activeTab === 'Users' && isSuperAdmin(String(r.Username ?? r.username ?? ''))));
+      .filter(r => {
+        if (activeTab !== 'Users') return true;
+        if (isPrimarySuperAdmin(String(r.Username ?? r.username ?? ''))) return false;
+        if (isSuperAdminRecord(r) && !isCurrentUserSuperAdmin) return false;
+        return true;
+      });
 
     if (selectedRecords.length === 0) {
       setSelectedRowIndices([]);
@@ -1917,8 +2184,22 @@ export default function App() {
       return;
     }
 
-    if (activeTab === 'Users' && isSuperAdmin(String(recordToSave.Username ?? recordToSave.username ?? ''))) {
-      Object.assign(recordToSave, buildPermissionFields('full_edit', [...ALL_EDITABLE_MODULES]));
+    if (activeTab === 'Users') {
+      const targetUserName = String(recordToSave.Username ?? recordToSave.username ?? '');
+      const wantsSuper = isSuperAdminRecord(recordToSave);
+      const wasSuper = editingOriginalRecord ? isSuperAdminRecord(editingOriginalRecord) : false;
+      if (isPrimarySuperAdmin(targetUserName)) {
+        Object.assign(recordToSave, buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES]));
+      } else if ((wantsSuper || wasSuper) && !isCurrentUserSuperAdmin) {
+        showToast('Hanya Super Admin yang dapat menambahkan atau mengubah akun Super Admin.', 'error');
+        return;
+      } else if (wantsSuper) {
+        Object.assign(recordToSave, buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES]));
+      } else if (String(recordToSave.Role || '').trim().toLowerCase() === 'super admin') {
+        Object.assign(recordToSave, buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES]));
+      } else {
+        recordToSave.IsSuperAdmin = false;
+      }
     }
     delete recordToSave.Permissions;
     Object.assign(recordToSave, getEditorStamp());
@@ -1934,7 +2215,12 @@ export default function App() {
           targetIdx = currentData.findIndex(r => matchRecord(r, editingOriginalRecord, activeTab));
         }
       }
-      const isSingleRowTab = activeTab === 'ItemList' || activeTab === 'Inventory' || activeTab === 'Users';
+      const isSingleRowTab =
+        activeTab === 'ItemList' ||
+        activeTab === 'Inventory' ||
+        activeTab === 'Users' ||
+        activeTab === 'Suppliers' ||
+        activeTab === 'ShipDestinations';
       if (targetIdx < 0 && isSingleRowTab && editingOriginalPrimaryKey) {
         targetIdx = currentData.findIndex(r =>
           r[primaryKey] && String(r[primaryKey]).trim().toLowerCase() === String(editingOriginalPrimaryKey).trim().toLowerCase()
@@ -1970,15 +2256,30 @@ export default function App() {
         );
       }
       if (poidStr) {
+        const nextSup = String(recordToSave.Supplier || '').trim();
+        const nextDest = String(recordToSave.PlaceOfDelivery || '').trim();
         currentData.forEach((r, idx) => {
           if (String(r.POID || '').trim().toLowerCase() === lowerPoid) {
             currentData[idx] = {
               ...currentData[idx],
               Status: recordToSave.Status,
-              Payment: recordToSave.Payment
+              Payment: recordToSave.Payment,
+              Supplier: nextSup || currentData[idx].Supplier,
+              PlaceOfDelivery: nextDest || currentData[idx].PlaceOfDelivery,
             };
           }
         });
+        const existingHdr = latestStoreRef.current.savedDocHeaders[poidStr] || {};
+        const updatedDocHeaders = {
+          ...latestStoreRef.current.savedDocHeaders,
+          [poidStr]: {
+            ...existingHdr,
+            ...buildVendorHeaderFields(nextSup, latestStoreRef.current.suppliers, existingHdr),
+            ...buildShipToHeaderFields(nextDest, latestStoreRef.current.shipDestinations, existingHdr),
+          },
+        };
+        setSavedDocHeaders(updatedDocHeaders);
+        latestStoreRef.current.savedDocHeaders = updatedDocHeaders;
       }
     }
 
@@ -2011,6 +2312,10 @@ export default function App() {
   const openMultiModal = () => {
     flushPendingSync();
     if (!requireEditPermission()) return;
+    if (activeTab === 'PurchaseOrder') {
+      setIsCreatePoModalOpen(true);
+      return;
+    }
     const schema = TAB_SCHEMAS[activeTab] || [];
     const primaryKey = schema[0] || 'ID';
     const nextId = getNextSimpleDocId(activeTab, getRawDataForTab(activeTab));
@@ -2019,8 +2324,6 @@ export default function App() {
     schema.forEach(col => {
       if (col === primaryKey && nextId) newRow[col] = nextId;
       else if (col === 'Date') newRow[col] = new Date().toISOString().split('T')[0];
-      else if (col === 'Status' && activeTab === 'PurchaseOrder') newRow[col] = 'No Payment Yet';
-      else if (col === 'Payment' && activeTab === 'PurchaseOrder') newRow[col] = '';
       else if (col === 'Department' && activeTab === 'MaterialIssued') newRow[col] = 'Drilling';
       else if (col === 'Priority') newRow[col] = 'Normal';
       else if (col === 'UpdatedBy') newRow[col] = stamp.UpdatedBy;
@@ -2226,8 +2529,18 @@ export default function App() {
       } else if (activeTab === 'MaterialIssued') {
         copy.Department = normalizeIssuedDepartment(copy.Department) || 'Drilling';
       }
-      if (activeTab === 'Users' && isSuperAdmin(String(copy.Username ?? copy.username ?? ''))) {
-        Object.assign(copy, buildPermissionFields('full_edit', [...ALL_EDITABLE_MODULES]));
+      if (activeTab === 'Users') {
+        const targetUserName = String(copy.Username ?? copy.username ?? '');
+        if (isPrimarySuperAdmin(targetUserName)) {
+          Object.assign(copy, buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES]));
+        } else if (isSuperAdminRecord(copy)) {
+          if (isCurrentUserSuperAdmin) {
+            Object.assign(copy, buildPermissionFields('super_admin', [...ALL_EDITABLE_MODULES]));
+          } else {
+            copy.Role = 'Admin';
+            Object.assign(copy, buildPermissionFields('full_edit', [...ALL_EDITABLE_MODULES]));
+          }
+        }
       }
       return copy;
     });
@@ -2258,6 +2571,108 @@ export default function App() {
     updateDataForTab(activeTab, syncedCombined);
     setIsMultiModalOpen(false);
     showToast(`${processedRows.length} data baru berhasil disimpan!`);
+  };
+
+  const handleSavePoFromRequest = (payload: {
+    poId: string;
+    requestId: string;
+    date: string;
+    supplier: string;
+    placeOfDelivery: string;
+    status: PoPaymentStatus;
+    payment: string | number;
+    remark: string;
+    attachment: string;
+    attachmentName: string;
+    lines: {
+      ItemID: string;
+      ItemName: string;
+      Qty: number;
+      UoM: string;
+      UnitPriceIDR: number;
+      UnitPriceUSD: number;
+      TotalPriceIDR: string;
+      TotalPriceUSD: string;
+      Remark: string;
+    }[];
+  }) => {
+    if (!requireEditPermission('PurchaseOrder')) return;
+    const stamp = getEditorStamp();
+    const existingHdr = savedDocHeaders[payload.poId] || {};
+    const vendorFields = buildVendorHeaderFields(
+      payload.supplier,
+      latestStoreRef.current.suppliers,
+      existingHdr
+    );
+    const shipToFields = buildShipToHeaderFields(
+      payload.placeOfDelivery,
+      latestStoreRef.current.shipDestinations,
+      existingHdr
+    );
+    const updatedDocHeaders = {
+      ...savedDocHeaders,
+      [payload.poId]: {
+        ...existingHdr,
+        DocTitle: 'PURCHASE ORDER',
+        RequestID: payload.poId,
+        DocNoLabel: 'PO No.',
+        MrqRef: payload.requestId,
+        Date: payload.date,
+        ...vendorFields,
+        ...shipToFields,
+        Quotation: existingHdr.Quotation === 'Penawaran Harga' ? '' : (existingHdr.Quotation || ''),
+        ...stamp
+      }
+    };
+    setSavedDocHeaders(updatedDocHeaders);
+    latestStoreRef.current.savedDocHeaders = updatedDocHeaders;
+
+    const newRows: RecordRow[] = payload.lines.map((line) => ({
+      POID: payload.poId,
+      RequestID: payload.requestId,
+      Date: payload.date,
+      ItemID: line.ItemID,
+      ItemName: line.ItemName,
+      Qty: line.Qty,
+      UoM: line.UoM,
+      UnitPriceIDR: line.UnitPriceIDR,
+      UnitPriceUSD: line.UnitPriceUSD,
+      TotalPriceIDR: line.TotalPriceIDR,
+      TotalPriceUSD: line.TotalPriceUSD,
+      Supplier: payload.supplier,
+      PlaceOfDelivery: payload.placeOfDelivery,
+      Status: payload.status,
+      Payment: payload.status === 'No Payment Yet' ? '' : payload.payment,
+      Remark: line.Remark || payload.remark,
+      Attachment: payload.attachment,
+      AttachmentName: payload.attachmentName,
+      ...stamp
+    }));
+
+    const combined = [...newRows, ...getLatestArrayForTab('PurchaseOrder')];
+    const lowerPoid = payload.poId.trim().toLowerCase();
+    const finalPayment =
+      payload.status === 'No Payment Yet'
+        ? ''
+        : payload.status === 'Full Payment'
+        ? calculatePoGrandTotalById(payload.poId, combined, updatedDocHeaders, newRows[0], latestStoreRef.current.items)
+        : payload.payment;
+
+    const normalizedCombined = combined.map((row) =>
+      String(row.POID || '').trim().toLowerCase() === lowerPoid
+        ? {
+            ...row,
+            RequestID: row.RequestID || payload.requestId,
+            Status: payload.status,
+            Payment: finalPayment
+          }
+        : row
+    );
+
+    const syncedCombined = syncAttachmentsForTab('PurchaseOrder', normalizedCombined);
+    updateDataForTab('PurchaseOrder', syncedCombined);
+    setIsCreatePoModalOpen(false);
+    showToast(`Purchase Order ${payload.poId} dari ${payload.requestId} (${newRows.length} item) berhasil disimpan!`);
   };
 
   const handleQrScanSuccess = (
@@ -2416,6 +2831,7 @@ export default function App() {
     const raw = getRawDataForTab(activeTab);
     const targetId = id || (raw.length > 0 ? String(raw[0][primaryKey] || 'DOC-001') : 'DOC-001');
 
+    printDocIdRef.current = targetId;
     setPrintDocId(targetId);
     const matched = raw.filter(r => String(r[primaryKey]) === String(targetId));
 
@@ -2434,13 +2850,36 @@ export default function App() {
       const existingHeader = savedDocHeaders[targetId];
 
       const latestMatchedEdit = getLatestSheetEditInfo(matched);
+      const resolvedVendorName = String(
+        (existingHeader && existingHeader.VendorName) || main.VendorName || main.Supplier || ''
+      ).trim();
+      const resolvedShipToName = String(
+        (existingHeader && existingHeader.ShipToName) || main.ShipToName || main.PlaceOfDelivery || ''
+      ).trim();
+      const matchedSup = activeTab === 'PurchaseOrder' ? findSupplierByName(suppliers, resolvedVendorName) : undefined;
+      const matchedDest = activeTab === 'PurchaseOrder' ? findShipDestinationByName(shipDestinations, resolvedShipToName) : undefined;
+
       const initialHeader = existingHeader ? {
         ...existingHeader,
         DocTitle: activeTab === 'MaterialReceive' ? 'MATERIAL RECEIVE REPORT' : existingHeader.DocTitle,
         DocNoLabel: activeTab === 'MaterialReceive' && (!existingHeader.DocNoLabel || existingHeader.DocNoLabel === 'Doc No.') ? 'MRR No.' : existingHeader.DocNoLabel,
+        MrqRef: existingHeader.MrqRef || (activeTab === 'PurchaseOrder' ? main.RequestID : '') || main.MrqRef || main.MRQNo || '',
+        VendorName: existingHeader.VendorName || main.VendorName || main.Supplier || '',
+        VendorAddress: existingHeader.VendorAddress || matchedSup?.Address || '',
+        VendorCity: existingHeader.VendorCity || matchedSup?.City || '',
+        VendorContact: existingHeader.VendorContact || matchedSup?.ContactPerson || '',
+        VendorPhone: existingHeader.VendorPhone || matchedSup?.Phone || '',
+        VendorEmail: existingHeader.VendorEmail || matchedSup?.Email || '',
+        ShipToName: existingHeader.ShipToName || main.ShipToName || main.PlaceOfDelivery || '',
+        ShipToAddress: existingHeader.ShipToAddress || matchedDest?.Address || '',
+        ShipToContact: existingHeader.ShipToContact || matchedDest?.ContactPerson || '',
+        ShipToPhone: existingHeader.ShipToPhone || matchedDest?.Phone || '',
+        ShipToEmail: existingHeader.ShipToEmail || matchedDest?.Email || '',
         ApprovedBy: (activeTab === 'MaterialRequest' && (existingHeader.ApprovedBy === 'Ashley Moggy' || !existingHeader.ApprovedBy))
           ? 'General Manager'
           : (existingHeader.ApprovedBy || (activeTab === 'MaterialReceive' ? '' : 'General Manager')),
+        Quotation: existingHeader.Quotation === 'Penawaran Harga' ? '' : (existingHeader.Quotation || ''),
+        Priority: existingHeader.Priority || main.Priority || 'Normal',
         UpdatedBy: existingHeader.UpdatedBy || latestMatchedEdit?.updatedBy || main.UpdatedBy || '',
         UpdatedAt: existingHeader.UpdatedAt || latestMatchedEdit?.updatedAt || main.UpdatedAt || ''
       } : {
@@ -2459,7 +2898,7 @@ export default function App() {
         UserBy: main.UserBy || main.Department || 'WAREHOUSE RIG SCD #20',
         RecvdPostedBy: main.RecvdPostedBy || 'WAREHOUSE RIG SCD #20',
         Supplier: main.Supplier || main.VendorName || '',
-        MrqRef: main.MrqRef || main.MRQNo || '',
+        MrqRef: (activeTab === 'PurchaseOrder' ? main.RequestID : '') || main.MrqRef || main.MRQNo || '',
         PoNo: main.PoNo || main.PONO || '',
         MainGroup: main.MainGroup || '',
         PreparedBy: main.PreparedBy || 'Material Man',
@@ -2469,19 +2908,19 @@ export default function App() {
         ApprovedByTitle: main.ApprovedByTitle || (activeTab === 'MaterialReceive' ? 'RIG MANAGER' : 'GENERAL MANAGER'),
         AcknowledgedBy: main.AcknowledgedBy || 'Rig Manager',
         ApprovedBy: activeTab === 'MaterialReceive' ? '' : (main.ApprovedBy || 'General Manager'),
-        // Purchase Order defaults matching standard document
-        Quotation: main.Quotation || 'Penawaran Harga',
+        // Purchase Order defaults matching standard document (Quotation empty for manual input)
+        Quotation: main.Quotation === 'Penawaran Harga' ? '' : (main.Quotation || ''),
         VendorName: main.VendorName || main.Supplier || '',
-        VendorAddress: main.VendorAddress || '',
-        VendorCity: main.VendorCity || '',
-        VendorContact: main.VendorContact || '',
-        VendorPhone: main.VendorPhone || '',
-        VendorEmail: main.VendorEmail || '',
+        VendorAddress: main.VendorAddress || matchedSup?.Address || '',
+        VendorCity: main.VendorCity || matchedSup?.City || '',
+        VendorContact: main.VendorContact || matchedSup?.ContactPerson || '',
+        VendorPhone: main.VendorPhone || matchedSup?.Phone || '',
+        VendorEmail: main.VendorEmail || matchedSup?.Email || '',
         ShipToName: main.ShipToName || main.PlaceOfDelivery || '',
-        ShipToAddress: main.ShipToAddress || '',
-        ShipToContact: main.ShipToContact || '',
-        ShipToPhone: main.ShipToPhone || '',
-        ShipToEmail: main.ShipToEmail || '',
+        ShipToAddress: main.ShipToAddress || matchedDest?.Address || '',
+        ShipToContact: main.ShipToContact || matchedDest?.ContactPerson || '',
+        ShipToPhone: main.ShipToPhone || matchedDest?.Phone || '',
+        ShipToEmail: main.ShipToEmail || matchedDest?.Email || '',
         Requisitioner: main.Requisitioner || '',
         ShipVia: main.ShipVia || '',
         Fob: main.Fob || '',
@@ -2510,6 +2949,7 @@ export default function App() {
           Stock: r.Stock !== undefined ? parseNumberValue(r.Stock) : (r.CurrentStock !== undefined ? parseNumberValue(r.CurrentStock) : ''),
           Department: r.Department || main.Department || '',
           Date: r.Date || initialHeader.Date || '',
+          Priority: r.Priority || initialHeader.Priority || 'Normal',
           Remark: r.Remark || '',
           Attachment: r.Attachment,
           AttachmentName: r.AttachmentName
@@ -2577,45 +3017,69 @@ export default function App() {
     setIsPrintModalOpen(true);
   };
 
-  const handleSaveDocForm = () => {
-    if (!printDocId) return;
-    if (!requireEditPermission()) return;
+  const handleSaveDocForm = (options?: {
+    silent?: boolean;
+    closeAfter?: boolean;
+    header?: DocHeader;
+    items?: RecordRow[];
+    company?: CompanyHeader;
+    toastMessage?: string;
+  }) => {
+    const activeDocId = printDocIdRef.current || printDocId;
+    if (!activeDocId) return;
+    if (!canEditCurrentTab) {
+      if (!options?.silent) {
+        requireEditPermission();
+      }
+      return;
+    }
+
+    const sourceHeader = options?.header ?? printDocHeader;
+    const sourceItems = options?.items ?? printDocItems;
+    const sourceCompany = options?.company ?? companyHeader;
 
     const stamp = getEditorStamp();
-    const effectiveDocId = String(printDocHeader.RequestID || printDocId).trim() || printDocId;
-    const stampedHeader = {
-      ...printDocHeader,
+    const effectiveDocId = String(sourceHeader.RequestID || activeDocId).trim() || activeDocId;
+    const stampedHeader: DocHeader = {
+      ...sourceHeader,
       RequestID: effectiveDocId,
       ...stamp
     };
     const updatedDocHeaders = {
-      ...savedDocHeaders,
+      ...latestStoreRef.current.savedDocHeaders,
       [effectiveDocId]: stampedHeader
     };
-    setPrintDocHeader(stampedHeader);
+    if (!options?.closeAfter) {
+      setPrintDocHeader(prev => ({
+        ...prev,
+        RequestID: effectiveDocId,
+        ...stamp
+      }));
+    }
     setSavedDocHeaders(updatedDocHeaders);
     latestStoreRef.current.savedDocHeaders = updatedDocHeaders;
-    latestStoreRef.current.companyHeader = companyHeader;
+    latestStoreRef.current.companyHeader = sourceCompany;
 
     const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0];
     const currentData = getRawDataForTab(activeTab);
-    const validDocItems = printDocItems.filter(i => i.ItemID || i.ItemName || (i.Qty !== undefined && i.Qty !== ''));
+    const validDocItems = sourceItems.filter(i => i.ItemID || i.ItemName || (i.Qty !== undefined && i.Qty !== ''));
+    const syncOptions = options?.closeAfter ? { debounceMs: 0 } : undefined;
 
     if (validDocItems.length > 0 && primaryKey) {
-      const existingIdx = currentData.findIndex(r => String(r[primaryKey]) === String(printDocId));
-      const otherRecords = currentData.filter(r => String(r[primaryKey]) !== String(printDocId));
+      const existingIdx = currentData.findIndex(r => String(r[primaryKey]) === String(activeDocId));
+      const otherRecords = currentData.filter(r => String(r[primaryKey]) !== String(activeDocId));
       const firstMatched = existingIdx >= 0 ? currentData[existingIdx] : undefined;
 
       const updatedDocRecords: RecordRow[] = validDocItems.map(item => ({
         ...(firstMatched || {}),
         ...item,
         [primaryKey]: effectiveDocId,
-        Date: printDocHeader.Date || firstMatched?.Date || new Date().toISOString().split('T')[0],
-        Department: item.Department || printDocHeader.Department || firstMatched?.Department || 'Mechanic',
-        WellLoc: printDocHeader.WellLoc || firstMatched?.WellLoc || '',
-        RigName: printDocHeader.RigName || firstMatched?.RigName || '',
-        Priority: printDocHeader.Priority || firstMatched?.Priority || 'Normal',
-        Remark: item.Remark || printDocHeader.Remark || firstMatched?.Remark || '',
+        Date: sourceHeader.Date || firstMatched?.Date || new Date().toISOString().split('T')[0],
+        Department: item.Department || sourceHeader.Department || firstMatched?.Department || 'Mechanic',
+        WellLoc: sourceHeader.WellLoc || firstMatched?.WellLoc || '',
+        RigName: sourceHeader.RigName || firstMatched?.RigName || '',
+        Priority: item.Priority || sourceHeader.Priority || firstMatched?.Priority || 'Normal',
+        Remark: item.Remark || sourceHeader.Remark || firstMatched?.Remark || '',
         ...stamp
       }));
 
@@ -2627,7 +3091,13 @@ export default function App() {
             : poStatus === 'Full Payment'
             ? calculatePoFormTotals(updatedDocRecords, stampedHeader, items).grandTotal
             : (firstMatched?.Payment ?? '');
+        const syncedMreq = String(sourceHeader.MrqRef || firstMatched?.RequestID || '').trim();
+        const syncedSupplier = String(sourceHeader.VendorName || firstMatched?.Supplier || '').trim();
+        const syncedDest = String(sourceHeader.ShipToName || firstMatched?.PlaceOfDelivery || '').trim();
         updatedDocRecords.forEach((rec) => {
+          rec.RequestID = syncedMreq;
+          if (syncedSupplier) rec.Supplier = syncedSupplier;
+          if (syncedDest) rec.PlaceOfDelivery = syncedDest;
           rec.Status = poStatus;
           rec.Payment = poPayment;
         });
@@ -2640,29 +3110,32 @@ export default function App() {
           ...updatedDocRecords,
           ...otherRecords.slice(insertAt)
         ];
-        updateDataForTab(activeTab, nextData);
+        updateDataForTab(activeTab, nextData, syncOptions);
       } else {
-        updateDataForTab(activeTab, [...updatedDocRecords, ...otherRecords]);
+        updateDataForTab(activeTab, [...updatedDocRecords, ...otherRecords], syncOptions);
       }
     } else {
-      const matchedForHeaderOnly = currentData.filter(r => String(r[primaryKey]) === String(printDocId));
+      const matchedForHeaderOnly = currentData.filter(r => String(r[primaryKey]) === String(activeDocId));
       const poFullGrandTotal =
         activeTab === 'PurchaseOrder'
           ? calculatePoFormTotals(matchedForHeaderOnly, stampedHeader, items).grandTotal
           : 0;
       const updatedData = currentData.map(r => {
-        if (String(r[primaryKey]) === String(printDocId)) {
+        if (String(r[primaryKey]) === String(activeDocId)) {
           const nextRow: RecordRow = {
             ...r,
             [primaryKey]: effectiveDocId,
-            Date: printDocHeader.Date || r.Date,
-            Department: printDocHeader.Department || r.Department,
-            Priority: printDocHeader.Priority || r.Priority,
-            Remark: printDocHeader.Remark || r.Remark,
+            Date: sourceHeader.Date || r.Date,
+            Department: sourceHeader.Department || r.Department,
+            Priority: sourceHeader.Priority || r.Priority,
+            Remark: sourceHeader.Remark || r.Remark,
             ...stamp
           };
           if (activeTab === 'PurchaseOrder') {
             const poStatus = normalizePoStatus(r.Status);
+            nextRow.RequestID = String(sourceHeader.MrqRef || r.RequestID || '').trim();
+            if (sourceHeader.VendorName) nextRow.Supplier = String(sourceHeader.VendorName).trim();
+            if (sourceHeader.ShipToName) nextRow.PlaceOfDelivery = String(sourceHeader.ShipToName).trim();
             nextRow.Status = poStatus;
             if (poStatus === 'No Payment Yet') nextRow.Payment = '';
             else if (poStatus === 'Full Payment') nextRow.Payment = poFullGrandTotal;
@@ -2671,13 +3144,19 @@ export default function App() {
         }
         return r;
       });
-      updateDataForTab(activeTab, updatedData);
+      updateDataForTab(activeTab, updatedData, syncOptions);
     }
 
-    if (effectiveDocId !== printDocId) {
+    if (effectiveDocId !== activeDocId) {
+      printDocIdRef.current = effectiveDocId;
       setPrintDocId(effectiveDocId);
     }
-    showToast('Form Header & Document saved successfully!');
+    if (!options?.silent) {
+      showToast(options?.toastMessage || 'Form Header & Document saved successfully!');
+    }
+    if (options?.closeAfter) {
+      setIsPrintModalOpen(false);
+    }
   };
 
   const handleSaveColHeaders = (e: React.FormEvent) => {
@@ -2720,7 +3199,7 @@ export default function App() {
       showToast('Mohon isi ItemName terlebih dahulu!', 'error');
       return;
     }
-    const { StockIn: _si, StockOut: _so, CurrentStock: _cs, TotalPriceUSD: _tu, TotalPriceIDR: _ti, Status: _st, ...cleanItem } = viewingItem;
+    const { StockIn: _si, StockOut: _so, CurrentStock: _cs, TotalPriceUSD: _tu, TotalPriceAUD: _ta, TotalPriceIDR: _ti, Status: _st, ...cleanItem } = viewingItem;
     cleanItem.LastStock = parseNumberValue(cleanItem.LastStock);
     cleanItem.MinStock = parseNumberValue(cleanItem.MinStock);
     cleanItem.UnitPriceUSD = parseNumberValue(cleanItem.UnitPriceUSD);
@@ -3062,7 +3541,7 @@ export default function App() {
                       {['ItemList', 'Inventory', 'MaterialRequest', 'PurchaseOrder', 'MaterialReceive', 'MaterialIssued'].includes(activeTab) && (
                         <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-semibold">
                           <button
-                            onClick={() => setCurrentViewMode('report')}
+                            onClick={() => { setCurrentViewMode('report'); setCurrentPage(1); }}
                             className={`px-2.5 sm:px-3 py-1.5 rounded-xl transition cursor-pointer text-xs ${
                               currentViewMode === 'report' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-bold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
@@ -3070,7 +3549,7 @@ export default function App() {
                             Report View
                           </button>
                           <button
-                            onClick={() => setCurrentViewMode('list')}
+                            onClick={() => { setCurrentViewMode('list'); setCurrentPage(1); }}
                             className={`px-2.5 sm:px-3 py-1.5 rounded-xl transition cursor-pointer text-xs ${
                               currentViewMode === 'list' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-bold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                             }`}
@@ -3229,22 +3708,41 @@ export default function App() {
                       )}
 
                       {canEditCurrentTab && (
-                        <>
+                        activeTab === 'PurchaseOrder' ? (
                           <button
                             onClick={() => openSingleModal()}
                             className="bg-amber-500 hover:bg-amber-600 text-white font-bold px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs shadow-md shadow-amber-500/20 flex items-center justify-center gap-2 transition cursor-pointer w-full sm:w-auto"
-                            title="Form modal untuk mengisi data baru"
+                            title="Buat Purchase Order dengan mengambil item dari Nomor Material Request (MREQ)"
                           >
-                            <i className="fa-solid fa-plus text-[10px]"></i> + New
+                            <i className="fa-solid fa-file-import text-[11px]"></i> + Buat PO dari Request
                           </button>
-                          <button
-                            onClick={() => openMultiModal()}
-                            className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2 transition cursor-pointer w-full sm:w-auto"
-                            title="Tambah banyak data sekaligus (Batch Multi Record Entry)"
-                          >
-                            <i className="fa-solid fa-layer-group text-[10px]"></i> + Add Multiple
-                          </button>
-                        </>
+                        ) : (
+                          <>
+                            {activeTab === 'Users' && isCurrentUserSuperAdmin && (
+                              <button
+                                onClick={openAddSuperAdminModal}
+                                className="bg-slate-900 hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-amber-400 dark:text-slate-950 font-extrabold px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs shadow-md flex items-center justify-center gap-2 transition cursor-pointer w-full sm:w-auto border border-amber-400/50"
+                                title="Tambahkan akun Super Admin baru dengan akses penuh seluruh sistem"
+                              >
+                                <i className="fa-solid fa-crown text-[11px]"></i> + Tambah Super Admin
+                              </button>
+                            )}
+                            <button
+                              onClick={() => openSingleModal()}
+                              className="bg-amber-500 hover:bg-amber-600 text-white font-bold px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs shadow-md shadow-amber-500/20 flex items-center justify-center gap-2 transition cursor-pointer w-full sm:w-auto"
+                              title="Form modal untuk mengisi data baru"
+                            >
+                              <i className="fa-solid fa-plus text-[10px]"></i> + New
+                            </button>
+                            <button
+                              onClick={() => openMultiModal()}
+                              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2 transition cursor-pointer w-full sm:w-auto"
+                              title="Tambah banyak data sekaligus (Batch Multi Record Entry)"
+                            >
+                              <i className="fa-solid fa-layer-group text-[10px]"></i> + Add Multiple
+                            </button>
+                          </>
+                        )
                       )}
 
                       {canMultiDelete && selectedRowIndices.length > 0 && (
@@ -3280,7 +3778,17 @@ export default function App() {
                         <button
                           onClick={() => setIsExportExcelModalOpen(true)}
                           className="bg-green-700 hover:bg-green-800 text-white font-bold px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs shadow-md shadow-green-700/25 flex items-center justify-center gap-2 transition cursor-pointer w-full sm:w-auto"
-                          title="Export Inventory Sheet (.xlsx) dengan List IN & OUT per tanggal"
+                          title="Export Inventory Sheet (.xlsx) — bisa pilih 1 atau beberapa bulan (sheet terpisah + List IN & OUT digabung)"
+                        >
+                          <i className="fa-solid fa-file-excel text-[11px]"></i> Export Excel
+                        </button>
+                      )}
+
+                      {(activeTab === 'MaterialRequest' || activeTab === 'PurchaseOrder') && (
+                        <button
+                          onClick={() => setDocExportExcelModalType(activeTab)}
+                          className="bg-green-700 hover:bg-green-800 text-white font-bold px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs shadow-md shadow-green-700/25 flex items-center justify-center gap-2 transition cursor-pointer w-full sm:w-auto"
+                          title={`Export Excel ${activeTab === 'PurchaseOrder' ? 'Purchase Order' : 'Material Request'} (.xlsx) per Bulan atau per Tahun`}
                         >
                           <i className="fa-solid fa-file-excel text-[11px]"></i> Export Excel
                         </button>
@@ -3311,6 +3819,88 @@ export default function App() {
                       >
                         Kembali ke Dashboard
                       </button>
+                    </div>
+                  ) : isDocumentReportTab ? (
+                    <div className="space-y-4">
+                      {reportPageDocIds.length === 0 ? (
+                        <div className="bg-white dark:bg-slate-900 rounded-3xl p-10 text-center text-slate-400 dark:text-slate-500 border border-slate-100 dark:border-slate-800 font-medium flex flex-col items-center justify-center gap-3">
+                          <div>No Data Found</div>
+                          {canEditCurrentTab && (
+                            <div className="flex items-center gap-2 mt-1">
+                              {activeTab === 'PurchaseOrder' ? (
+                                <button
+                                  onClick={() => openSingleModal()}
+                                  className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                                >
+                                  <i className="fa-solid fa-file-import"></i> + Buat PO dari Request
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    onClick={() => openSingleModal()}
+                                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                                  >
+                                    <i className="fa-solid fa-plus"></i> + New Record
+                                  </button>
+                                  <button
+                                    onClick={() => openMultiModal()}
+                                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                                  >
+                                    <i className="fa-solid fa-layer-group"></i> + Add Multiple Records
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                          {reportPageDocIds.map((docId) => (
+                            <button
+                              key={`report-doc-${activeTab}-${docId}`}
+                              type="button"
+                              onClick={() => openPrintModal(docId)}
+                              className="group bg-white dark:bg-slate-900 rounded-2xl px-4 py-4 border border-slate-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-400 hover:bg-amber-50/40 dark:hover:bg-amber-950/20 shadow-xs hover:shadow-md transition flex items-center justify-between gap-3 text-left cursor-pointer"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 group-hover:bg-amber-400 group-hover:text-slate-950 flex items-center justify-center text-sm shrink-0 transition">
+                                  <i className="fa-solid fa-file-lines"></i>
+                                </span>
+                                <span className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
+                                  {docId}
+                                </span>
+                              </div>
+                              <i className="fa-solid fa-chevron-right text-xs text-slate-400 group-hover:text-amber-500 transition shrink-0"></i>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Pagination for Document ID Report View */}
+                      <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row justify-between items-center text-xs gap-3">
+                        <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                          Showing {reportTotalDocs === 0 ? 0 : reportStartIdx + 1} to {Math.min(reportStartIdx + reportRowsPerPage, reportTotalDocs)} of {reportTotalDocs} documents
+                        </span>
+                        <div className="flex items-center space-x-2">
+                          <button
+                            disabled={currentPage === 1}
+                            onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+                            className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 text-xs font-bold shadow-xs cursor-pointer"
+                          >
+                            Prev
+                          </button>
+                          <span className="px-3 py-2 font-bold text-slate-700 dark:text-slate-300">
+                            Page {currentPage} of {reportMaxPages}
+                          </span>
+                          <button
+                            disabled={currentPage === reportMaxPages || reportMaxPages === 0}
+                            onClick={() => setCurrentPage(prev => Math.min(reportMaxPages, prev + 1))}
+                            className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 text-xs font-bold shadow-xs cursor-pointer"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   ) : currentViewMode === 'report' ? (
                     <div className="space-y-4">
@@ -3372,18 +3962,29 @@ export default function App() {
                             <div>No Data Found</div>
                             {canEditCurrentTab && (
                               <div className="flex items-center gap-2 mt-1">
-                                <button
-                                  onClick={() => openSingleModal()}
-                                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
-                                >
-                                  <i className="fa-solid fa-plus"></i> + New Record
-                                </button>
-                                <button
-                                  onClick={() => openMultiModal()}
-                                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
-                                >
-                                  <i className="fa-solid fa-layer-group"></i> + Add Multiple Records
-                                </button>
+                                {activeTab === 'PurchaseOrder' ? (
+                                  <button
+                                    onClick={() => openSingleModal()}
+                                    className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                                  >
+                                    <i className="fa-solid fa-file-import"></i> + Buat PO dari Request
+                                  </button>
+                                ) : (
+                                  <>
+                                    <button
+                                      onClick={() => openSingleModal()}
+                                      className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                                    >
+                                      <i className="fa-solid fa-plus"></i> + New Record
+                                    </button>
+                                    <button
+                                      onClick={() => openMultiModal()}
+                                      className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-2xl transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                                    >
+                                      <i className="fa-solid fa-layer-group"></i> + Add Multiple Records
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             )}
                           </div>
@@ -3394,7 +3995,7 @@ export default function App() {
                             const isSelected = selectedRowIndices.includes(actualRowIndex);
                             const primaryKeyCol = (TAB_SCHEMAS[activeTab] || [])[0];
                             const primaryVal = row[primaryKeyCol] || `#${globalIdx}`;
-                            const itemName = row.ItemName || row.Fullname || row.Username || primaryVal;
+                            const itemName = row.ItemName || row.Fullname || row.Username || row.SupplierName || row.DestinationName || primaryVal;
                             const statusVal = activeTab === 'PurchaseOrder' ? normalizePoStatus(row.Status) : row.Status;
 
                             let statusClass = 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
@@ -3447,7 +4048,7 @@ export default function App() {
                                     />
                                   ) : (
                                     <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 dark:text-slate-500 shrink-0">
-                                      <i className="fa-solid fa-box text-lg"></i>
+                                      <i className={`fa-solid ${activeTab === 'Suppliers' ? 'fa-building text-amber-500' : activeTab === 'ShipDestinations' ? 'fa-map-location-dot text-sky-500' : 'fa-box'} text-lg`}></i>
                                     </div>
                                   )}
 
@@ -3456,6 +4057,11 @@ export default function App() {
                                       <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-extrabold text-[11px] border border-indigo-100 dark:border-indigo-900/50">
                                         {primaryVal}
                                       </span>
+                                      {activeTab === 'PurchaseOrder' && row.RequestID && (
+                                        <span className="px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-extrabold text-[10px] border border-sky-200 dark:border-sky-800">
+                                          MREQ: {row.RequestID}
+                                        </span>
+                                      )}
                                       {statusVal && (
                                         <span className={`px-2.5 py-0.5 rounded-lg text-[10px] border ${statusClass}`}>
                                           {statusVal}
@@ -3513,6 +4119,7 @@ export default function App() {
                                       v = String(v).split('T')[0];
                                     }
                                     if (col.includes('USD') && typeof v === 'number') v = `$${v.toLocaleString('en-US')}`;
+                                    if (col.includes('AUD') && v !== '-') v = formatAud(parseNumberValue(v));
                                     if (col.includes('IDR') && typeof v === 'number') v = `Rp ${v.toLocaleString('id-ID')}`;
                                     if (col === 'CurrentStock' && typeof v === 'number') v = v.toLocaleString('id-ID');
                                     if (activeTab === 'PurchaseOrder' && col === 'Payment') {
@@ -3641,7 +4248,7 @@ export default function App() {
                                     </button>
                                   )}
 
-                                  {canEditCurrentTab && !(activeTab === 'Users' && isSuperAdmin(String(row.Username ?? row.username ?? ''))) && (
+                                  {canEditCurrentTab && !(activeTab === 'Users' && (isPrimarySuperAdmin(String(row.Username ?? row.username ?? '')) || (!isCurrentUserSuperAdmin && isSuperAdminRecord(row)))) && (
                                     <button
                                       onClick={() => promptDeleteRow(actualRowIndex, row)}
                                       className="px-2.5 py-1.5 bg-rose-500 hover:bg-rose-600 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer shadow-xs"
@@ -3725,11 +4332,70 @@ export default function App() {
                       )}
 
                       <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-xs border border-slate-100 dark:border-slate-800 overflow-hidden transition-colors">
-                        <div className="overflow-x-auto w-full">
-                          <table className="w-full min-w-[1050px] text-left text-xs border-collapse">
-                            <thead className="bg-slate-900 text-white uppercase text-[10px] tracking-wider">
+                        {/* Top Horizontal Scrollbar Strip (synced 1:1 with table below) */}
+                        <div
+                          className={`flex items-center gap-2 px-3 py-1.5 bg-slate-100/90 dark:bg-slate-800/90 border-b border-slate-200 dark:border-slate-700 ${
+                            hasTableHorizontalOverflow ? '' : 'hidden'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = tableBodyScrollRef.current;
+                              if (el) el.scrollBy({ left: -260, behavior: 'smooth' });
+                            }}
+                            title="Geser kiri"
+                            className="w-6 h-6 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-200 hover:bg-amber-400 hover:text-slate-950 hover:border-amber-400 flex items-center justify-center text-[10px] shrink-0 transition cursor-pointer"
+                          >
+                            <i className="fa-solid fa-chevron-left"></i>
+                          </button>
+                          <div
+                            ref={tableTopScrollRef}
+                            onScroll={(e) => {
+                              if (isSyncingTableScrollRef.current) return;
+                              isSyncingTableScrollRef.current = true;
+                              if (tableBodyScrollRef.current) {
+                                tableBodyScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                              }
+                              window.requestAnimationFrame(() => {
+                                isSyncingTableScrollRef.current = false;
+                              });
+                            }}
+                            className="list-top-scrollbar overflow-x-auto overflow-y-hidden flex-1"
+                          >
+                            <div ref={tableTopScrollSpacerRef} className="h-px" />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = tableBodyScrollRef.current;
+                              if (el) el.scrollBy({ left: 260, behavior: 'smooth' });
+                            }}
+                            title="Geser kanan"
+                            className="w-6 h-6 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-200 hover:bg-amber-400 hover:text-slate-950 hover:border-amber-400 flex items-center justify-center text-[10px] shrink-0 transition cursor-pointer"
+                          >
+                            <i className="fa-solid fa-chevron-right"></i>
+                          </button>
+                        </div>
+
+                        <div
+                          ref={tableBodyScrollRef}
+                          onScroll={(e) => {
+                            if (isSyncingTableScrollRef.current) return;
+                            isSyncingTableScrollRef.current = true;
+                            if (tableTopScrollRef.current) {
+                              tableTopScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                            }
+                            window.requestAnimationFrame(() => {
+                              isSyncingTableScrollRef.current = false;
+                            });
+                          }}
+                          className="overflow-auto w-full max-h-[calc(100vh-285px)] min-h-[280px] relative"
+                        >
+                          <table ref={tableElRef} className="w-full min-w-[1050px] text-left text-xs border-collapse">
+                            <thead className="sticky top-0 z-20 bg-slate-900 text-white uppercase text-[10px] tracking-wider shadow-xs">
                               <tr>
-                                <th className="p-3.5 border-b border-slate-800 min-w-[105px] text-white font-black text-center select-none shrink-0 whitespace-nowrap">
+                                <th className="sticky left-0 z-30 bg-slate-900 p-3.5 border-b border-r border-slate-800 min-w-[105px] text-white font-black text-center select-none shrink-0 whitespace-nowrap">
                                   <div className="flex items-center justify-center gap-2">
                                     {canMultiDelete && pageData.length > 0 && (
                                       <input
@@ -3751,7 +4417,7 @@ export default function App() {
                                   <th
                                     key={`col-hdr-${col}-${colIdx}`}
                                     onClick={() => handleSort(col)}
-                                    className="p-3.5 border-b border-slate-800 text-white font-black cursor-pointer hover:bg-slate-800 active:bg-slate-900 transition select-none whitespace-nowrap group min-w-[120px]"
+                                    className="bg-slate-900 p-3.5 border-b border-slate-800 text-white font-black cursor-pointer hover:bg-slate-800 active:bg-slate-900 transition select-none whitespace-nowrap group min-w-[120px]"
                                     title={`Sort by ${colLabel}`}
                                   >
                                     {colLabel}{' '}
@@ -3785,7 +4451,10 @@ export default function App() {
                                 const actualRowIndex = startIdx + index;
                                 const isSelected = selectedRowIndices.includes(actualRowIndex);
                                 const primaryKeyCol = (TAB_SCHEMAS[activeTab] || [])[0];
-                                const isTargetSuperAdmin = activeTab === 'Users' && isSuperAdmin(String(row.Username ?? row.username ?? ''));
+                                const isTargetSuperAdmin =
+                                  activeTab === 'Users' &&
+                                  (isPrimarySuperAdmin(String(row.Username ?? row.username ?? '')) ||
+                                    (!isCurrentUserSuperAdmin && isSuperAdminRecord(row)));
 
                                 return (
                                   <tr
@@ -3796,7 +4465,13 @@ export default function App() {
                                         : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
                                     }`}
                                   >
-                                    <td className="p-2 border-b border-slate-100 dark:border-slate-800 font-bold text-slate-400 dark:text-slate-500 text-center bg-slate-50/40 dark:bg-slate-900/40 select-none whitespace-nowrap min-w-[105px]">
+                                    <td
+                                      className={`sticky left-0 z-10 p-2 border-b border-r border-slate-100 dark:border-slate-800 font-bold text-slate-400 dark:text-slate-500 text-center select-none whitespace-nowrap min-w-[105px] ${
+                                        isSelected
+                                          ? 'bg-rose-50 dark:bg-rose-950'
+                                          : 'bg-slate-50 dark:bg-slate-900'
+                                      }`}
+                                    >
                                       {canEditCurrentTab ? (
                                         <div className="flex items-center justify-center gap-1.5">
                                           {canMultiDelete && (
@@ -3838,7 +4513,7 @@ export default function App() {
                                       }
 
                                       const isReadOnlyTab = activeTab === 'Inventory' || !canEditCurrentTab;
-                                      const isComputedCol = ['TotalPriceIDR', 'TotalPriceUSD', 'CurrentStock', 'StockIn', 'StockOut'].includes(col);
+                                      const isComputedCol = ['TotalPriceIDR', 'TotalPriceUSD', 'TotalPriceAUD', 'CurrentStock', 'StockIn', 'StockOut'].includes(col);
 
                                       if (col === 'UpdatedBy') {
                                         return (
@@ -3906,6 +4581,24 @@ export default function App() {
                                             <td key={col} className="p-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[135px]">
                                               <span className={`px-2.5 py-1 rounded-lg text-[10px] border ${statusClass}`}>
                                                 {displayStatus}
+                                              </span>
+                                            </td>
+                                          );
+                                        }
+
+                                        if (col === 'Priority') {
+                                          const prio = String(val || 'Normal');
+                                          const prioClass =
+                                            prio === 'Urgent'
+                                              ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800 font-black'
+                                              : prio === 'High'
+                                              ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800 font-extrabold'
+                                              : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 font-bold';
+                                          return (
+                                            <td key={col} className="p-3 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[120px]">
+                                              <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] border ${prioClass}`}>
+                                                <i className="fa-solid fa-flag text-[9px]"></i>
+                                                {prio}
                                               </span>
                                             </td>
                                           );
@@ -4055,7 +4748,9 @@ export default function App() {
                                                 : 'whitespace-nowrap min-w-[100px]'
                                             }`}
                                           >
-                                            {col.includes('USD') && typeof val === 'number'
+                                            {col.includes('AUD') && val !== ''
+                                              ? formatAud(parseNumberValue(val))
+                                              : col.includes('USD') && typeof val === 'number'
                                               ? `$${val.toLocaleString('en-US', { minimumFractionDigits: 2 })}`
                                               : col.includes('IDR') && typeof val === 'number'
                                               ? `Rp ${val.toLocaleString('id-ID')}`
@@ -4092,7 +4787,40 @@ export default function App() {
                                         );
                                       }
 
+                                      if (activeTab === 'PurchaseOrder' && col === 'RequestID') {
+                                        return (
+                                          <td key={col} className="p-2 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[130px]">
+                                            {val ? (
+                                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+                                                <i className="fa-solid fa-file-invoice text-[10px]"></i>
+                                                {val}
+                                              </span>
+                                            ) : (
+                                              <span className="text-xs text-slate-400 font-semibold px-2">-</span>
+                                            )}
+                                          </td>
+                                        );
+                                      }
+
                                       if (col === 'ItemID') {
+                                        if (activeTab === 'PurchaseOrder') {
+                                          return (
+                                            <td key={col} className="p-2.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[130px]">
+                                              <div className="flex items-center gap-1.5">
+                                                <span className="text-xs font-bold text-blue-600 dark:text-blue-400">{val || '-'}</span>
+                                                {val && (
+                                                  <button
+                                                    onClick={() => openItemDetails(String(val))}
+                                                    title="View Item Details"
+                                                    className="text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 p-1 rounded hover:bg-blue-50 dark:hover:bg-blue-950/50 transition shrink-0 cursor-pointer text-xs"
+                                                  >
+                                                    <i className="fa-solid fa-circle-info"></i>
+                                                  </button>
+                                                )}
+                                              </div>
+                                            </td>
+                                          );
+                                        }
                                         return (
                                           <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[130px]">
                                             <div className="flex items-center gap-1">
@@ -4146,6 +4874,13 @@ export default function App() {
                                       }
 
                                       if (col === 'ItemName') {
+                                        if (activeTab === 'PurchaseOrder') {
+                                          return (
+                                            <td key={col} className="p-2.5 border-b border-slate-100 dark:border-slate-800 whitespace-normal break-words min-w-[220px] max-w-[340px] text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                              {val || '-'}
+                                            </td>
+                                          );
+                                        }
                                         return (
                                           <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-normal break-words min-w-[220px] max-w-[340px]">
                                             <textarea
@@ -4268,35 +5003,54 @@ export default function App() {
                                       }
 
                                       if (col === 'Priority') {
+                                        const prioVal = String(val || 'Normal');
+                                        const prioSelectClass =
+                                          prioVal === 'Urgent'
+                                            ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                                            : prioVal === 'High'
+                                            ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                                            : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300';
                                         return (
-                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[110px]">
+                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[125px]">
                                             <select
-                                              value={val}
+                                              value={prioVal}
                                               onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
-                                              className="bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none transition cursor-pointer min-w-[90px]"
+                                              className={`border focus:ring-2 focus:ring-yellow-400 rounded-lg px-2 py-1 text-xs font-extrabold outline-none transition cursor-pointer min-w-[100px] ${prioSelectClass}`}
                                             >
-                                              <option value="Normal" className="dark:bg-slate-800">Normal</option>
-                                              <option value="Urgent" className="dark:bg-slate-800">Urgent</option>
+                                              <option value="Normal" className="dark:bg-slate-800 text-slate-800 dark:text-slate-100">Normal</option>
+                                              <option value="High" className="dark:bg-slate-800 text-slate-800 dark:text-slate-100">High</option>
+                                              <option value="Urgent" className="dark:bg-slate-800 text-slate-800 dark:text-slate-100">Urgent</option>
                                             </select>
                                           </td>
                                         );
                                       }
 
                                       if (col === 'Role') {
+                                        const roleVal = String(val || 'Operator');
+                                        const rowIsPrimary = isPrimarySuperAdmin(String(row.Username ?? row.username ?? ''));
+                                        const rowIsSuper = isSuperAdminRecord(row);
+                                        const roleDisabled = rowIsPrimary || (rowIsSuper && !isCurrentUserSuperAdmin);
+                                        const showSuperOpt = isCurrentUserSuperAdmin || roleVal.toLowerCase() === 'super admin';
                                         return (
-                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[120px]">
+                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[140px]">
                                             <select
-                                              value={val || 'Operator'}
+                                              value={roleVal}
+                                              disabled={roleDisabled}
                                               onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
-                                              className="bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none transition cursor-pointer min-w-[100px]"
+                                              className="bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none transition cursor-pointer min-w-[120px] disabled:opacity-60"
                                             >
                                               <option value="Admin" className="dark:bg-slate-800">Admin</option>
                                               <option value="Operator" className="dark:bg-slate-800">Operator</option>
                                               <option value="Materialman" className="dark:bg-slate-800">Materialman</option>
                                               <option value="Rig Manager" className="dark:bg-slate-800">Rig Manager</option>
+                                              <option value="Country Manager" className="dark:bg-slate-800">Country Manager</option>
+                                              <option value="Director" className="dark:bg-slate-800">Director</option>
                                               <option value="Staff" className="dark:bg-slate-800">Staff</option>
                                               <option value="Manager" className="dark:bg-slate-800">Manager</option>
                                               <option value="Viewer" className="dark:bg-slate-800">Viewer</option>
+                                              {showSuperOpt && (
+                                                <option value="Super Admin" className="dark:bg-slate-800">Super Admin</option>
+                                              )}
                                             </select>
                                           </td>
                                         );
@@ -4394,7 +5148,7 @@ export default function App() {
 
                                       if (col === 'Supplier') {
                                         return (
-                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[140px]">
+                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[160px]">
                                             <input
                                               type="text"
                                               list="suppliers-datalist"
@@ -4402,7 +5156,25 @@ export default function App() {
                                               onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
                                               onBlur={() => flushPendingSync()}
                                               onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
-                                              className="bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 border border-transparent focus:border-yellow-400 rounded-lg px-2 py-1 w-full min-w-[110px] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none transition"
+                                              placeholder="Vendor Name..."
+                                              className="bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 border border-transparent focus:border-yellow-400 rounded-lg px-2 py-1 w-full min-w-[125px] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none transition"
+                                            />
+                                          </td>
+                                        );
+                                      }
+
+                                      if (col === 'PlaceOfDelivery') {
+                                        return (
+                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[160px]">
+                                            <input
+                                              type="text"
+                                              list="ship-destinations-datalist"
+                                              value={val}
+                                              onChange={(e) => handleSheetCellChange(row, col, e.target.value)}
+                                              onBlur={() => flushPendingSync()}
+                                              onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+                                              placeholder="Ship Destination..."
+                                              className="bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-400 border border-transparent focus:border-yellow-400 rounded-lg px-2 py-1 w-full min-w-[125px] text-xs font-medium text-slate-800 dark:text-slate-100 outline-none transition"
                                             />
                                           </td>
                                         );
@@ -4605,12 +5377,44 @@ export default function App() {
       )}
 
       {/* Modals */}
+      {isCreatePoModalOpen && (
+        <CreatePoFromRequestModal
+          nextPoId={getNextSimpleDocId('PurchaseOrder', purchaseOrders)}
+          requests={requests}
+          items={items}
+          existingPOs={purchaseOrders}
+          suppliers={suppliers}
+          shipDestinations={shipDestinations}
+          onClose={() => setIsCreatePoModalOpen(false)}
+          onGoToMaterialRequest={() => {
+            setIsCreatePoModalOpen(false);
+            setActiveTab('MaterialRequest');
+            setCurrentPage(1);
+          }}
+          onGoToSuppliers={() => {
+            setIsCreatePoModalOpen(false);
+            setActiveTab('Suppliers');
+            setCurrentPage(1);
+          }}
+          onGoToShipDestinations={() => {
+            setIsCreatePoModalOpen(false);
+            setActiveTab('ShipDestinations');
+            setCurrentPage(1);
+          }}
+          onSave={handleSavePoFromRequest}
+        />
+      )}
+
       {isSingleModalOpen && (
         <SingleRecordModal
           activeTab={activeTab}
           editingRecord={editingRecord}
           editingRowIndex={editingRowIndex}
           items={items}
+          requests={requests}
+          suppliers={suppliers}
+          shipDestinations={shipDestinations}
+          canManageSuperAdmin={isCurrentUserSuperAdmin}
           onClose={() => setIsSingleModalOpen(false)}
           onSave={handleSaveSingleRecord}
           handleSingleFieldChange={handleSingleFieldChange}
@@ -4627,6 +5431,7 @@ export default function App() {
           multiRows={multiRows}
           setMultiRows={setMultiRows}
           items={items}
+          canManageSuperAdmin={isCurrentUserSuperAdmin}
           onClose={() => setIsMultiModalOpen(false)}
           onSave={saveMultiRecords}
           handleMultiRowChange={handleMultiRowChange}
@@ -4653,8 +5458,13 @@ export default function App() {
           items={items}
           receives={receives}
           issued={issued}
+          suppliers={suppliers}
+          shipDestinations={shipDestinations}
           canEdit={canEditCurrentTab}
-          onClose={() => setIsPrintModalOpen(false)}
+          onClose={() => {
+            flushPendingSync();
+            setIsPrintModalOpen(false);
+          }}
           onSaveDocForm={handleSaveDocForm}
         />
       )}
@@ -4724,9 +5534,35 @@ export default function App() {
         />
       )}
 
+      {docExportExcelModalType && (
+        <ExportDocumentsExcelModal
+          docType={docExportExcelModalType}
+          allRows={docExportExcelModalType === 'PurchaseOrder' ? purchaseOrders : requests}
+          filteredRows={
+            activeTab === docExportExcelModalType
+              ? filteredData
+              : docExportExcelModalType === 'PurchaseOrder'
+                ? purchaseOrders
+                : requests
+          }
+          hasActiveFilter={
+            activeTab === docExportExcelModalType &&
+            filteredData.length !==
+              (docExportExcelModalType === 'PurchaseOrder' ? purchaseOrders.length : requests.length)
+          }
+          items={items}
+          savedDocHeaders={savedDocHeaders}
+          companyHeader={companyHeader}
+          onClose={() => setDocExportExcelModalType(null)}
+          onSuccess={(fileName) => showToast(`Berhasil ekspor ${fileName}`)}
+          onError={(msg) => showToast(msg, 'error')}
+        />
+      )}
+
       {permissionEditingUser && (
         <UserPermissionsModal
           userRow={permissionEditingUser}
+          canManageSuperAdmin={isCurrentUserSuperAdmin}
           onClose={() => setPermissionEditingUser(null)}
           onSave={handleSaveUserPermissions}
         />
@@ -4833,11 +5669,23 @@ export default function App() {
       </datalist>
 
       <datalist id="suppliers-datalist">
-        <option value="PT Supply Utama" />
-        <option value="PT Rig Nusantara" />
-        <option value="CV Teknik Mandiri" />
-        <option value="Global Drilling Tools" />
-        <option value="Pramana Equipment" />
+        {suppliers
+          .filter((s) => String(s.SupplierName || '').trim() !== '')
+          .map((s, idx) => (
+            <option key={`opt-sup-${idx}-${s.SupplierName}`} value={String(s.SupplierName).trim()}>
+              {[s.Address, s.City, s.ContactPerson].filter(Boolean).join(' • ')}
+            </option>
+          ))}
+      </datalist>
+
+      <datalist id="ship-destinations-datalist">
+        {shipDestinations
+          .filter((d) => String(d.DestinationName || '').trim() !== '')
+          .map((d, idx) => (
+            <option key={`opt-dest-${idx}-${d.DestinationName}`} value={String(d.DestinationName).trim()}>
+              {[d.Address, d.ContactPerson].filter(Boolean).join(' • ')}
+            </option>
+          ))}
       </datalist>
 
       <datalist id="rigname-datalist">

@@ -6,6 +6,8 @@ export type TabName =
   | 'MaterialReceive'
   | 'MaterialIssued'
   | 'Inventory'
+  | 'Suppliers'
+  | 'ShipDestinations'
   | 'Users';
 
 export type EditableModule =
@@ -14,9 +16,11 @@ export type EditableModule =
   | 'PurchaseOrder'
   | 'MaterialReceive'
   | 'MaterialIssued'
+  | 'Suppliers'
+  | 'ShipDestinations'
   | 'Users';
 
-export type AccessMode = 'view_only' | 'custom' | 'full_edit';
+export type AccessMode = 'view_only' | 'custom' | 'full_edit' | 'super_admin';
 
 export interface UserPermissions {
   mode: AccessMode;
@@ -66,6 +70,20 @@ export const EDITABLE_MODULES: {
     icon: 'fa-share-nodes',
   },
   {
+    key: 'Suppliers',
+    label: 'Suppliers (Vendor)',
+    shortLabel: 'Suppliers',
+    description: 'Kelola master data vendor / supplier untuk auto-isi PO',
+    icon: 'fa-building',
+  },
+  {
+    key: 'ShipDestinations',
+    label: 'Ship Destination',
+    shortLabel: 'Ship To',
+    description: 'Kelola master data tujuan pengiriman (Ship To) untuk auto-isi PO',
+    icon: 'fa-map-location-dot',
+  },
+  {
     key: 'Users',
     label: 'Users & Izin Akun',
     shortLabel: 'Users',
@@ -77,6 +95,12 @@ export const EDITABLE_MODULES: {
 export const DEFAULT_COLUMN_LABELS: Record<string, string> = {
   UpdatedBy: 'Last Edit By',
   Permissions: 'Izin Akun',
+  SupplierName: 'Vendor Name',
+  DestinationName: 'Ship Destination',
+  ContactPerson: 'Contact Person',
+  Email: 'Email Address',
+  PlaceOfDelivery: 'Ship Destination',
+  Priority: 'Priority Status',
 };
 
 export interface UserSession {
@@ -134,9 +158,11 @@ export const TAB_SCHEMAS: Record<TabName, string[]> = {
   Dashboard: [],
   ItemList: ['ItemID', 'ItemName', 'Category', 'UoM', 'UnitPriceUSD', 'UnitPriceIDR', 'MinStock', 'LastStock', 'Location', 'UpdatedBy', 'Photo'],
   MaterialRequest: ['RequestID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'Department', 'Status', 'Priority', 'Remark', 'UpdatedBy', 'Attachment'],
-  PurchaseOrder: ['POID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'UnitPriceIDR', 'UnitPriceUSD', 'TotalPriceIDR', 'TotalPriceUSD', 'Supplier', 'PlaceOfDelivery', 'Status', 'Payment', 'Remark', 'UpdatedBy', 'Attachment'],
+  PurchaseOrder: ['POID', 'RequestID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'UnitPriceIDR', 'UnitPriceUSD', 'TotalPriceIDR', 'TotalPriceUSD', 'Supplier', 'PlaceOfDelivery', 'Status', 'Payment', 'Remark', 'UpdatedBy', 'Attachment'],
   MaterialReceive: ['ReceiveID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'UnitPriceUSD', 'UnitPriceIDR', 'TotalPriceUSD', 'TotalPriceIDR', 'Supplier', 'Remark', 'UpdatedBy', 'Attachment'],
   MaterialIssued: ['IssueID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'UnitPriceIDR', 'UnitPriceUSD', 'TotalPriceIDR', 'TotalPriceUSD', 'Department', 'Remark', 'UpdatedBy', 'Attachment'],
-  Inventory: ['ItemID', 'ItemName', 'UoM', 'UnitPriceUSD', 'UnitPriceIDR', 'MinStock', 'LastStock', 'StockIn', 'StockOut', 'CurrentStock', 'Status', 'Location', 'TotalPriceUSD', 'TotalPriceIDR', 'UpdatedBy'],
+  Inventory: ['ItemID', 'ItemName', 'UoM', 'UnitPriceUSD', 'UnitPriceIDR', 'MinStock', 'LastStock', 'StockIn', 'StockOut', 'CurrentStock', 'Status', 'Location', 'TotalPriceUSD', 'TotalPriceAUD', 'TotalPriceIDR', 'UpdatedBy'],
+  Suppliers: ['SupplierName', 'Address', 'City', 'ContactPerson', 'Phone', 'Email', 'UpdatedBy'],
+  ShipDestinations: ['DestinationName', 'Address', 'ContactPerson', 'Phone', 'Email', 'UpdatedBy'],
   Users: ['Username', 'Email', 'Password', 'Role', 'Fullname', 'Permissions', 'UpdatedBy']
 };

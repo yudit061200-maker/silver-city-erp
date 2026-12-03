@@ -137,3 +137,84 @@ export const formatIdrPayment = (val: unknown): string => {
   if (isNaN(num)) return String(val);
   return `Rp ${Math.round(num).toLocaleString('id-ID')}`;
 };
+
+export const findSupplierByName = (
+  suppliers: RecordRow[],
+  name: unknown
+): RecordRow | undefined => {
+  const clean = String(name || '').trim().toLowerCase();
+  if (!clean) return undefined;
+  return suppliers.find(
+    (s) => String(s?.SupplierName || '').trim().toLowerCase() === clean
+  );
+};
+
+export const findShipDestinationByName = (
+  shipDestinations: RecordRow[],
+  name: unknown
+): RecordRow | undefined => {
+  const clean = String(name || '').trim().toLowerCase();
+  if (!clean) return undefined;
+  return shipDestinations.find(
+    (d) => String(d?.DestinationName || '').trim().toLowerCase() === clean
+  );
+};
+
+export const buildVendorHeaderFields = (
+  supplierName: string,
+  suppliers: RecordRow[],
+  existing?: DocHeader | null
+): Pick<
+  DocHeader,
+  'VendorName' | 'VendorAddress' | 'VendorCity' | 'VendorContact' | 'VendorPhone' | 'VendorEmail'
+> => {
+  const cleanName = String(supplierName || '').trim();
+  const matched = findSupplierByName(suppliers, cleanName);
+  if (matched) {
+    return {
+      VendorName: String(matched.SupplierName || cleanName),
+      VendorAddress: String(matched.Address || ''),
+      VendorCity: String(matched.City || ''),
+      VendorContact: String(matched.ContactPerson || ''),
+      VendorPhone: String(matched.Phone || ''),
+      VendorEmail: String(matched.Email || ''),
+    };
+  }
+  return {
+    VendorName: cleanName || String(existing?.VendorName || ''),
+    VendorAddress: String(existing?.VendorAddress || ''),
+    VendorCity: String(existing?.VendorCity || ''),
+    VendorContact: String(existing?.VendorContact || ''),
+    VendorPhone: String(existing?.VendorPhone || ''),
+    VendorEmail: String(existing?.VendorEmail || ''),
+  };
+};
+
+export const buildShipToHeaderFields = (
+  destinationName: string,
+  shipDestinations: RecordRow[],
+  existing?: DocHeader | null
+): Pick<
+  DocHeader,
+  'ShipToName' | 'ShipToAddress' | 'ShipToContact' | 'ShipToPhone' | 'ShipToEmail'
+> => {
+  const cleanName = String(destinationName || '').trim();
+  const matched = findShipDestinationByName(shipDestinations, cleanName);
+  if (matched) {
+    return {
+      ShipToName: String(matched.DestinationName || cleanName),
+      ShipToAddress: String(matched.Address || ''),
+      ShipToContact: String(matched.ContactPerson || ''),
+      ShipToPhone: String(matched.Phone || ''),
+      ShipToEmail: String(matched.Email || ''),
+    };
+  }
+  return {
+    ShipToName: cleanName || String(existing?.ShipToName || ''),
+    ShipToAddress: String(existing?.ShipToAddress || ''),
+    ShipToContact: String(existing?.ShipToContact || ''),
+    ShipToPhone: String(existing?.ShipToPhone || ''),
+    ShipToEmail: String(existing?.ShipToEmail || ''),
+  };
+};
+

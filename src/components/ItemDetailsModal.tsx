@@ -1,5 +1,12 @@
 import React from 'react';
 import { RecordRow } from '../types';
+import {
+  DEFAULT_EXCHANGE_RATE,
+  convertIdrToAud,
+  convertUsdToAud,
+  formatAud,
+  parseNumberValue,
+} from '../utils/currency';
 
 interface ItemDetailsModalProps {
   viewingItem: RecordRow | null;
@@ -75,14 +82,62 @@ export const ItemDetailsModal: React.FC<ItemDetailsModalProps> = ({
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1">Unit of Measure</p>
                   <p className="font-bold text-slate-800 dark:text-slate-200">{viewingItem.UoM || '-'}</p>
                 </div>
-                <div className="bg-slate-50 dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-700/60">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1">Price (USD)</p>
-                  <p className="font-bold text-slate-800 dark:text-slate-200">${Number(viewingItem.UnitPriceUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</p>
-                </div>
-                <div className="bg-slate-50 dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-700/60">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1">Price (IDR)</p>
-                  <p className="font-bold text-slate-800 dark:text-slate-200">Rp {Number(viewingItem.UnitPriceIDR || 0).toLocaleString('id-ID')}</p>
-                </div>
+                {(() => {
+                  const stockQty = parseNumberValue(viewingItem.CurrentStock ?? viewingItem.LastStock ?? 0);
+                  const rawUsd = parseNumberValue(viewingItem.UnitPriceUSD);
+                  const rawIdr = parseNumberValue(viewingItem.UnitPriceIDR);
+                  const unitIdr = rawIdr > 0 ? rawIdr : Math.round(rawUsd * DEFAULT_EXCHANGE_RATE);
+                  const unitUsd = rawUsd > 0 ? rawUsd : parseFloat((unitIdr / DEFAULT_EXCHANGE_RATE).toFixed(2));
+                  const unitAud = unitIdr > 0 ? convertIdrToAud(unitIdr) : convertUsdToAud(unitUsd);
+                  const valUsd = parseFloat((stockQty * unitUsd).toFixed(2));
+                  const valIdr = Math.round(stockQty * unitIdr);
+                  const valAud = valIdr > 0 ? convertIdrToAud(valIdr) : convertUsdToAud(valUsd);
+
+                  return (
+                    <>
+                      <div className="col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="bg-slate-50 dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-700/60">
+                          <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1">Price (USD)</p>
+                          <p className="font-bold text-slate-800 dark:text-slate-200">${unitUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                        </div>
+                        <div className="bg-sky-50/70 dark:bg-sky-950/40 p-3.5 rounded-2xl border border-sky-200/70 dark:border-sky-800/60">
+                          <p className="text-xs text-sky-700 dark:text-sky-400 font-bold uppercase tracking-wider mb-1">Price (AUD)</p>
+                          <p className="font-bold text-sky-900 dark:text-sky-200">{formatAud(unitAud)}</p>
+                        </div>
+                        <div className="bg-slate-50 dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-700/60">
+                          <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1">Price (IDR)</p>
+                          <p className="font-bold text-slate-800 dark:text-slate-200">Rp {unitIdr.toLocaleString('id-ID')}</p>
+                        </div>
+                      </div>
+
+                      <div className="col-span-2 bg-gradient-to-r from-slate-50 via-sky-50/50 to-indigo-50/50 dark:from-slate-800/80 dark:via-sky-950/30 dark:to-indigo-950/30 p-3.5 rounded-2xl border border-sky-200/70 dark:border-slate-700">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 font-extrabold uppercase tracking-wider mb-2">
+                          Stock Valuation ({stockQty.toLocaleString('id-ID')} {viewingItem.UoM || 'Unit'})
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="bg-white/80 dark:bg-slate-900/70 px-3 py-2 rounded-xl border border-amber-200/70 dark:border-amber-900/50">
+                            <p className="text-[10px] font-extrabold text-amber-600 dark:text-amber-400 uppercase">Valuation (USD)</p>
+                            <p className="text-sm font-black text-slate-900 dark:text-white mt-0.5">
+                              ${valUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </p>
+                          </div>
+                          <div className="bg-white/80 dark:bg-slate-900/70 px-3 py-2 rounded-xl border border-sky-200/80 dark:border-sky-800/60">
+                            <p className="text-[10px] font-extrabold text-sky-600 dark:text-sky-400 uppercase">Valuation (AUD)</p>
+                            <p className="text-sm font-black text-sky-900 dark:text-sky-200 mt-0.5">
+                              {formatAud(valAud)}
+                            </p>
+                          </div>
+                          <div className="bg-white/80 dark:bg-slate-900/70 px-3 py-2 rounded-xl border border-indigo-200/70 dark:border-indigo-900/50">
+                            <p className="text-[10px] font-extrabold text-indigo-600 dark:text-indigo-400 uppercase">Valuation (IDR)</p>
+                            <p className="text-sm font-black text-slate-900 dark:text-white mt-0.5">
+                              Rp {valIdr.toLocaleString('id-ID')}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
                 <div className="col-span-2 bg-slate-50 dark:bg-slate-800 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-700/60">
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-1">Warehouse Location</p>
                   <p className="font-bold text-slate-800 dark:text-slate-200">{viewingItem.Location || '-'}</p>

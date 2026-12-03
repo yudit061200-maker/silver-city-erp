@@ -120,7 +120,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             { name: 'PurchaseOrder' as TabName, label: 'Purchase Order', icon: 'fa-cart-shopping' },
             { name: 'MaterialReceive' as TabName, label: 'Material Receive', icon: 'fa-truck-ramp-box' },
             { name: 'MaterialIssued' as TabName, label: 'Material Issued', icon: 'fa-share-nodes' },
-            { name: 'Inventory' as TabName, label: 'Current Inventory', icon: 'fa-warehouse' }
+            { name: 'Inventory' as TabName, label: 'Current Inventory', icon: 'fa-warehouse' },
+            { name: 'Suppliers' as TabName, label: 'Suppliers (Vendor)', icon: 'fa-building' },
+            { name: 'ShipDestinations' as TabName, label: 'Ship Destination', icon: 'fa-map-location-dot' }
           ].map(item => {
             const isActive = activeTab === item.name;
             return (

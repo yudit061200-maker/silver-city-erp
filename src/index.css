@@ -291,4 +291,44 @@
   }
 }
 
+/* ========================================================================= */
+/* Top Horizontal Scrollbar for List View Tables                             */
+/* ========================================================================= */
+.list-top-scrollbar {
+  scrollbar-width: auto;
+  scrollbar-color: #64748b #e2e8f0;
+}
+
+.dark .list-top-scrollbar {
+  scrollbar-color: #64748b #1e293b;
+}
+
+.list-top-scrollbar::-webkit-scrollbar {
+  height: 11px;
+}
+
+.list-top-scrollbar::-webkit-scrollbar-track {
+  background: #e2e8f0;
+  border-radius: 9999px;
+}
+
+.dark .list-top-scrollbar::-webkit-scrollbar-track {
+  background: #1e293b;
+}
+
+.list-top-scrollbar::-webkit-scrollbar-thumb {
+  background: #64748b;
+  border-radius: 9999px;
+  border: 2px solid #e2e8f0;
+}
+
+.dark .list-top-scrollbar::-webkit-scrollbar-thumb {
+  background: #64748b;
+  border: 2px solid #1e293b;
+}
+
+.list-top-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #f59e0b;
+}
+
 

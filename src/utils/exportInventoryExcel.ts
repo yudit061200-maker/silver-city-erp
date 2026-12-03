@@ -1,15 +1,21 @@
 import ExcelJS from 'exceljs';
 import { RecordRow } from '../types';
-import { parseNumberValue, DEFAULT_EXCHANGE_RATE } from './currency';
+import { parseNumberValue, DEFAULT_EXCHANGE_RATE, DEFAULT_AUD_IDR_RATE, convertIdrToAud } from './currency';
 import { normalizeDateStr } from './stock';
+
+export interface YearMonthPeriod {
+  year: number;
+  month: number; // 1-12
+}
 
 export interface ExportInventoryExcelParams {
   items: RecordRow[];
   receives: RecordRow[];
   issued: RecordRow[];
   pos?: RecordRow[];
-  year: number;
-  month: number; // 1-12
+  months?: YearMonthPeriod[];
+  year?: number;
+  month?: number; // 1-12 (legacy single-month fallback)
 }
 
 export interface MonthlyTransactionSummary {
@@ -18,16 +24,17 @@ export interface MonthlyTransactionSummary {
   totalOutQty: number;
   inRecordCount: number;
   outRecordCount: number;
+  monthCount?: number;
 }
 
 const MONTH_NAMES_EN = [
   'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'
+  'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
 const MONTH_SHORT_EN = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
 const getExcelColLetter = (colNumber: number): string => {
@@ -42,6 +49,69 @@ const getExcelColLetter = (colNumber: number): string => {
 };
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
+
+const sanitizeWorksheetName = (rawName: string, usedNames: Set<string>): string => {
+  const cleaned = rawName.replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim();
+  const base = (cleaned || 'Sheet').slice(0, 31);
+  if (!usedNames.has(base)) {
+    usedNames.add(base);
+    return base;
+  }
+  let suffix = 2;
+  while (suffix < 100) {
+    const candidate = `${base.slice(0, 31 - String(suffix).length - 1)} ${suffix}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+    suffix++;
+  }
+  const fallback = `Sheet ${Date.now()}`.slice(0, 31);
+  usedNames.add(fallback);
+  return fallback;
+};
+
+export function parseYearMonthStr(ym: string): YearMonthPeriod | null {
+  const parts = String(ym || '').trim().split('-');
+  if (parts.length < 2) return null;
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return null;
+  }
+  return { year, month };
+}
+
+export function normalizeAndSortPeriods(
+  months?: YearMonthPeriod[],
+  fallbackYear?: number,
+  fallbackMonth?: number
+): YearMonthPeriod[] {
+  const map = new Map<string, YearMonthPeriod>();
+  const list = months && months.length > 0
+    ? months
+    : fallbackYear && fallbackMonth
+      ? [{ year: fallbackYear, month: fallbackMonth }]
+      : [];
+
+  for (const p of list) {
+    if (Number.isFinite(p.year) && Number.isFinite(p.month) && p.month >= 1 && p.month <= 12) {
+      const key = `${p.year}-${pad2(p.month)}`;
+      map.set(key, { year: p.year, month: p.month });
+    }
+  }
+
+  if (map.size === 0) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    map.set(`${y}-${pad2(m)}`, { year: y, month: m });
+  }
+
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, period]) => period);
+}
 
 /**
  * Returns unique YYYY-MM strings found across receives & issued, sorted newest first.
@@ -72,11 +142,15 @@ export function getMonthlyInventorySummary({
   items,
   receives,
   issued,
+  months,
   year,
   month,
 }: Omit<ExportInventoryExcelParams, 'pos'>): MonthlyTransactionSummary {
-  const ymPrefix = `${year}-${pad2(month)}-`;
-  const itemIds = new Set(items.map(i => String(i.ItemID || '').trim().toLowerCase()).filter(Boolean));
+  const periods = normalizeAndSortPeriods(months, year, month);
+  const prefixSet = new Set(periods.map((p) => `${p.year}-${pad2(p.month)}`));
+  const itemIds = new Set(
+    items.map((i) => String(i.ItemID || '').trim().toLowerCase()).filter(Boolean)
+  );
 
   let totalInQty = 0;
   let inRecordCount = 0;
@@ -84,7 +158,7 @@ export function getMonthlyInventorySummary({
     const normCode = String(r.ItemID || '').trim().toLowerCase();
     if (!itemIds.has(normCode)) continue;
     const normDate = normalizeDateStr(r.Date);
-    if (normDate.startsWith(ymPrefix)) {
+    if (normDate.length >= 7 && prefixSet.has(normDate.slice(0, 7))) {
       totalInQty += parseNumberValue(r.Qty);
       inRecordCount++;
     }
@@ -96,7 +170,7 @@ export function getMonthlyInventorySummary({
     const normCode = String(i.ItemID || '').trim().toLowerCase();
     if (!itemIds.has(normCode)) continue;
     const normDate = normalizeDateStr(i.Date);
-    if (normDate.startsWith(ymPrefix)) {
+    if (normDate.length >= 7 && prefixSet.has(normDate.slice(0, 7))) {
       totalOutQty += parseNumberValue(i.Qty);
       outRecordCount++;
     }
@@ -108,29 +182,103 @@ export function getMonthlyInventorySummary({
     totalOutQty,
     inRecordCount,
     outRecordCount,
+    monthCount: periods.length,
   };
 }
 
-export async function exportInventoryToExcel({
-  items,
-  receives,
-  issued,
-  pos = [],
-  year,
-  month,
-}: ExportInventoryExcelParams): Promise<string> {
+interface DetailTxRow {
+  period: string;
+  date: string;
+  type: 'IN' | 'OUT';
+  docNo: string;
+  itemId: string;
+  itemName: string;
+  qty: number;
+  uom: string;
+  unitPriceUSD: number;
+  totalPriceUSD: number;
+  unitPriceIDR: number;
+  totalPriceIDR: number;
+  totalPriceAUD: number;
+  party: string;
+  remark: string;
+}
+
+const resolveItemPrices = (record: RecordRow | undefined, fallbackItem?: RecordRow) => {
+  let priceUSD = parseNumberValue(record?.UnitPriceUSD);
+  let priceIDR = parseNumberValue(record?.UnitPriceIDR ?? record?.UnitPrice);
+  if (priceUSD === 0 && priceIDR === 0 && fallbackItem) {
+    priceUSD = parseNumberValue(fallbackItem.UnitPriceUSD);
+    priceIDR = parseNumberValue(fallbackItem.UnitPriceIDR);
+  }
+  if (priceUSD === 0 && priceIDR > 0) {
+    priceUSD = parseFloat((priceIDR / DEFAULT_EXCHANGE_RATE).toFixed(2));
+  } else if (priceIDR === 0 && priceUSD > 0) {
+    priceIDR = Math.round(priceUSD * DEFAULT_EXCHANGE_RATE);
+  }
+  return { priceUSD, priceIDR };
+};
+
+// Shared styling constants
+const fillCyan: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB7DEE8' } };
+const fillWhite: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+const fillPeach: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCD5B4' } };
+const fillCream: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCE4D6' } };
+const fillGreenHeader: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF92D050' } };
+const fillYellowHeader: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
+const fillSkyHeader: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBAE6FD' } };
+const fillBrightYellow: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+const fillSoftGreen: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEBF7E3' } };
+const fillSoftYellow: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFBE6' } };
+const fillSoftSky: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
+const fillTotalInData: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2EFDA' } };
+const fillTotalOutData: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
+const fillNeedOrder: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFC7CE' } };
+const fillInStock: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6EFCE' } };
+const fillSummaryRow: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } };
+
+const thinBlack: ExcelJS.Border = { style: 'thin', color: { argb: 'FF000000' } };
+const medBlack: ExcelJS.Border = { style: 'medium', color: { argb: 'FF000000' } };
+const allThinBorder: Partial<ExcelJS.Borders> = {
+  top: thinBlack,
+  bottom: thinBlack,
+  left: thinBlack,
+  right: thinBlack,
+};
+
+function addMonthlyInventorySheet(
+  workbook: ExcelJS.Workbook,
+  usedSheetNames: Set<string>,
+  {
+    items,
+    receives,
+    issued,
+    pos,
+    itemLookup,
+    year,
+    month,
+  }: {
+    items: RecordRow[];
+    receives: RecordRow[];
+    issued: RecordRow[];
+    pos: RecordRow[];
+    itemLookup: Map<string, RecordRow>;
+    year: number;
+    month: number;
+  }
+): DetailTxRow[] {
   const daysInMonth = new Date(year, month, 0).getDate();
   const ymPrefix = `${year}-${pad2(month)}-`;
   const monthStartStr = `${year}-${pad2(month)}-01`;
   const monthNameEn = MONTH_NAMES_EN[month - 1] || 'Month';
   const monthShortEn = MONTH_SHORT_EN[month - 1] || 'Mon';
   const shortYear = String(year).slice(-2);
+  const periodLabel = `${monthShortEn} ${year}`;
 
   const firstStockDateLabel = `1-${monthShortEn}-${shortYear}`;
   const transaksiTitleLabel = `TRANSAKSI\n${monthNameEn} 1, ${year}`;
   const endOfMonthDateLabel = `${pad2(daysInMonth)}/${pad2(month)}/${year}`;
 
-  // Pre-index receives & issued by normalized ItemID for O(1) lookup per item
   interface ItemTxBucket {
     priorIn: number;
     priorOut: number;
@@ -159,43 +307,7 @@ export async function exportInventoryToExcel({
     return bucket;
   };
 
-  interface DetailTxRow {
-    date: string;
-    type: 'IN' | 'OUT';
-    docNo: string;
-    itemId: string;
-    itemName: string;
-    qty: number;
-    uom: string;
-    unitPriceUSD: number;
-    totalPriceUSD: number;
-    unitPriceIDR: number;
-    totalPriceIDR: number;
-    party: string;
-    remark: string;
-  }
-
-  const resolveItemPrices = (record: RecordRow | undefined, fallbackItem?: RecordRow) => {
-    let priceUSD = parseNumberValue(record?.UnitPriceUSD);
-    let priceIDR = parseNumberValue(record?.UnitPriceIDR ?? record?.UnitPrice);
-    if (priceUSD === 0 && priceIDR === 0 && fallbackItem) {
-      priceUSD = parseNumberValue(fallbackItem.UnitPriceUSD);
-      priceIDR = parseNumberValue(fallbackItem.UnitPriceIDR);
-    }
-    if (priceUSD === 0 && priceIDR > 0) {
-      priceUSD = parseFloat((priceIDR / DEFAULT_EXCHANGE_RATE).toFixed(2));
-    } else if (priceIDR === 0 && priceUSD > 0) {
-      priceIDR = Math.round(priceUSD * DEFAULT_EXCHANGE_RATE);
-    }
-    return { priceUSD, priceIDR };
-  };
-
   const detailRows: DetailTxRow[] = [];
-  const itemLookup = new Map<string, RecordRow>();
-  for (const item of items) {
-    const normCode = String(item.ItemID || '').trim().toLowerCase();
-    if (normCode) itemLookup.set(normCode, item);
-  }
 
   for (const r of receives) {
     const normCode = String(r.ItemID || '').trim().toLowerCase();
@@ -224,6 +336,7 @@ export async function exportInventoryToExcel({
         const matched = itemLookup.get(normCode);
         const { priceUSD, priceIDR } = resolveItemPrices(r, matched);
         detailRows.push({
+          period: periodLabel,
           date: normDate,
           type: 'IN',
           docNo: String(r.ReceiveID || ''),
@@ -235,6 +348,7 @@ export async function exportInventoryToExcel({
           totalPriceUSD: parseFloat((qty * priceUSD).toFixed(2)),
           unitPriceIDR: priceIDR,
           totalPriceIDR: Math.round(qty * priceIDR),
+          totalPriceAUD: convertIdrToAud(Math.round(qty * priceIDR)),
           party: supplier,
           remark: String(r.Remark || ''),
         });
@@ -260,6 +374,7 @@ export async function exportInventoryToExcel({
         const matched = itemLookup.get(normCode);
         const { priceUSD, priceIDR } = resolveItemPrices(i, matched);
         detailRows.push({
+          period: periodLabel,
           date: normDate,
           type: 'OUT',
           docNo: String(i.IssueID || ''),
@@ -271,6 +386,7 @@ export async function exportInventoryToExcel({
           totalPriceUSD: parseFloat((qty * priceUSD).toFixed(2)),
           unitPriceIDR: priceIDR,
           totalPriceIDR: Math.round(qty * priceIDR),
+          totalPriceAUD: convertIdrToAud(Math.round(qty * priceIDR)),
           party: String(i.Department || ''),
           remark: String(i.Remark || ''),
         });
@@ -289,14 +405,8 @@ export async function exportInventoryToExcel({
     }
   }
 
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Silver City ERP';
-  workbook.created = new Date();
-
-  // =========================================================================
-  // SHEET 1: Inventory Sheet (matching user's attached Excel format)
-  // =========================================================================
-  const ws = workbook.addWorksheet(`Inventory ${monthShortEn} ${year}`, {
+  const sheetName = sanitizeWorksheetName(`Inventory ${monthShortEn} ${year}`, usedSheetNames);
+  const ws = workbook.addWorksheet(sheetName, {
     views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }],
   });
 
@@ -316,7 +426,8 @@ export async function exportInventoryToExcel({
   const colPriceUsd = lastDailyCol + 8;
   const colPriceIdr = lastDailyCol + 9;
   const colTotalPriceUsd = lastDailyCol + 10;
-  const colTotalPriceIdr = lastDailyCol + 11;
+  const colTotalPriceAud = lastDailyCol + 11;
+  const colTotalPriceIdr = lastDailyCol + 12;
   const lastCol = colTotalPriceIdr;
 
   const firstDailyColLetter = getExcelColLetter(firstDailyCol);
@@ -327,8 +438,9 @@ export async function exportInventoryToExcel({
   const mslColLetter = getExcelColLetter(colMsl);
   const priceUsdColLetter = getExcelColLetter(colPriceUsd);
   const priceIdrColLetter = getExcelColLetter(colPriceIdr);
+  const totalPriceIdrColLetter = getExcelColLetter(colTotalPriceIdr);
 
-  // Set column widths
+  // Column widths
   ws.getColumn(colInvCode).width = 16;
   ws.getColumn(colDesc).width = 48;
   ws.getColumn(colFirstStock).width = 13;
@@ -345,39 +457,14 @@ export async function exportInventoryToExcel({
   ws.getColumn(colPriceUsd).width = 14;
   ws.getColumn(colPriceIdr).width = 18;
   ws.getColumn(colTotalPriceUsd).width = 16;
+  ws.getColumn(colTotalPriceAud).width = 16;
   ws.getColumn(colTotalPriceIdr).width = 20;
-
-  // Color palette matching screenshot
-  const fillCyan: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB7DEE8' } };
-  const fillWhite: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
-  const fillPeach: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCD5B4' } };
-  const fillCream: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCE4D6' } };
-  const fillGreenHeader: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF92D050' } };
-  const fillYellowHeader: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
-  const fillBrightYellow: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
-  const fillSoftGreen: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEBF7E3' } };
-  const fillSoftYellow: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFBE6' } };
-  const fillTotalInData: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2EFDA' } };
-  const fillTotalOutData: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
-  const fillNeedOrder: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFC7CE' } };
-  const fillInStock: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6EFCE' } };
-  const fillSummaryRow: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } };
-
-  const thinBlack: ExcelJS.Border = { style: 'thin', color: { argb: 'FF000000' } };
-  const medBlack: ExcelJS.Border = { style: 'medium', color: { argb: 'FF000000' } };
-  const allThinBorder: Partial<ExcelJS.Borders> = {
-    top: thinBlack,
-    bottom: thinBlack,
-    left: thinBlack,
-    right: thinBlack,
-  };
 
   // Row heights for 3-row header
   ws.getRow(1).height = 34;
   ws.getRow(2).height = 20;
   ws.getRow(3).height = 20;
 
-  // --- Header merges & values ---
   // INV. CODE (A1:A3)
   ws.mergeCells(1, colInvCode, 3, colInvCode);
   const invCodeHdr = ws.getCell(1, colInvCode);
@@ -408,7 +495,7 @@ export async function exportInventoryToExcel({
   firstStockSub.alignment = { horizontal: 'center', vertical: 'middle' };
   firstStockSub.fill = fillCyan;
 
-  // TRANSAKSI top banner (Row 1 across all daily IN/OUT columns)
+  // TRANSAKSI top banner
   ws.mergeCells(1, firstDailyCol, 1, lastDailyCol);
   const transaksiHdr = ws.getCell(1, firstDailyCol);
   transaksiHdr.value = transaksiTitleLabel;
@@ -441,7 +528,7 @@ export async function exportInventoryToExcel({
     outSub.fill = fillYellowHeader;
   }
 
-  // TOTAL TRANSAKSI (Row 1-2 merged across IN & OUT)
+  // TOTAL TRANSAKSI
   ws.mergeCells(1, colTotalIn, 2, colTotalOut);
   const totalTxHdr = ws.getCell(1, colTotalIn);
   totalTxHdr.value = 'TOTAL\nTRANSAKSI';
@@ -525,7 +612,7 @@ export async function exportInventoryToExcel({
   supplierHdr.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
   supplierHdr.fill = fillCream;
 
-  // PRICE (Row 1-2 merged across USD & IDR)
+  // PRICE
   ws.mergeCells(1, colPriceUsd, 2, colPriceIdr);
   const priceHdr = ws.getCell(1, colPriceUsd);
   priceHdr.value = 'PRICE';
@@ -545,7 +632,7 @@ export async function exportInventoryToExcel({
   priceIdrSub.alignment = { horizontal: 'center', vertical: 'middle' };
   priceIdrSub.fill = fillWhite;
 
-  // TOTAL PRICE (Row 1-2 merged across USD & IDR)
+  // TOTAL PRICE (USD, AUD, IDR)
   ws.mergeCells(1, colTotalPriceUsd, 2, colTotalPriceIdr);
   const totalPriceHdr = ws.getCell(1, colTotalPriceUsd);
   totalPriceHdr.value = 'TOTAL PRICE';
@@ -559,13 +646,18 @@ export async function exportInventoryToExcel({
   totalPriceUsdSub.alignment = { horizontal: 'center', vertical: 'middle' };
   totalPriceUsdSub.fill = fillYellowHeader;
 
+  const totalPriceAudSub = ws.getCell(3, colTotalPriceAud);
+  totalPriceAudSub.value = 'AUD (A$)';
+  totalPriceAudSub.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
+  totalPriceAudSub.alignment = { horizontal: 'center', vertical: 'middle' };
+  totalPriceAudSub.fill = fillSkyHeader;
+
   const totalPriceIdrSub = ws.getCell(3, colTotalPriceIdr);
   totalPriceIdrSub.value = 'IDR (Rp)';
   totalPriceIdrSub.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
   totalPriceIdrSub.alignment = { horizontal: 'center', vertical: 'middle' };
   totalPriceIdrSub.fill = fillGreenHeader;
 
-  // Apply crisp borders across header rows 1..3
   const sectionLeftCols = new Set([
     colInvCode,
     colDesc,
@@ -596,7 +688,7 @@ export async function exportInventoryToExcel({
     }
   }
 
-  // --- Data rows (starting at Row 4) ---
+  // Data rows (starting at Row 4)
   const dataStartRow = 4;
   items.forEach((item, idx) => {
     const rowNum = dataStartRow + idx;
@@ -617,8 +709,8 @@ export async function exportInventoryToExcel({
     let totalMonthIn = 0;
     let totalMonthOut = 0;
     if (bucket) {
-      bucket.dailyIn.forEach(v => { totalMonthIn += v; });
-      bucket.dailyOut.forEach(v => { totalMonthOut += v; });
+      bucket.dailyIn.forEach((v) => { totalMonthIn += v; });
+      bucket.dailyOut.forEach((v) => { totalMonthOut += v; });
     }
 
     const closingStock = firstStock + totalMonthIn - totalMonthOut;
@@ -637,26 +729,22 @@ export async function exportInventoryToExcel({
     const row = ws.getRow(rowNum);
     row.height = 20;
 
-    // INV. CODE
     const cInv = row.getCell(colInvCode);
     cInv.value = String(item.ItemID || '');
     cInv.font = { name: 'Calibri', size: 10, bold: true };
     cInv.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // DESCRIPTION FULL
     const cDesc = row.getCell(colDesc);
     cDesc.value = String(item.ItemName || '');
     cDesc.font = { name: 'Calibri', size: 10 };
     cDesc.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
 
-    // FIRST STOCK
     const cFirst = row.getCell(colFirstStock);
     cFirst.value = firstStock;
     cFirst.numFmt = '#,##0';
     cFirst.font = { name: 'Calibri', size: 10, bold: true };
     cFirst.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // Daily IN / OUT columns
     for (let d = 1; d <= daysInMonth; d++) {
       const dayInCol = firstDailyCol + (d - 1) * 2;
       const dayOutCol = dayInCol + 1;
@@ -688,7 +776,6 @@ export async function exportInventoryToExcel({
       cOut.alignment = { horizontal: 'center', vertical: 'middle' };
     }
 
-    // TOTAL TRANSAKSI IN (live Excel SUMIF formula)
     const cTotIn = row.getCell(colTotalIn);
     cTotIn.value = {
       formula: `SUMIF($${firstDailyColLetter}$3:$${lastDailyColLetter}$3,"IN",${firstDailyColLetter}${rowNum}:${lastDailyColLetter}${rowNum})`,
@@ -699,7 +786,6 @@ export async function exportInventoryToExcel({
     cTotIn.fill = fillTotalInData;
     cTotIn.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // TOTAL TRANSAKSI OUT (live Excel SUMIF formula)
     const cTotOut = row.getCell(colTotalOut);
     cTotOut.value = {
       formula: `SUMIF($${firstDailyColLetter}$3:$${lastDailyColLetter}$3,"OUT",${firstDailyColLetter}${rowNum}:${lastDailyColLetter}${rowNum})`,
@@ -710,7 +796,6 @@ export async function exportInventoryToExcel({
     cTotOut.fill = fillTotalOutData;
     cTotOut.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // STOCK ON HAND (live Excel formula: FIRST STOCK + TOTAL IN - TOTAL OUT)
     const cSoh = row.getCell(colSoh);
     cSoh.value = {
       formula: `C${rowNum}+${totalInColLetter}${rowNum}-${totalOutColLetter}${rowNum}`,
@@ -720,20 +805,17 @@ export async function exportInventoryToExcel({
     cSoh.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
     cSoh.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // STORAGE (LOC. / ROW)
     const cLoc = row.getCell(colStorage);
     cLoc.value = String(item.Location || '');
     cLoc.font = { name: 'Calibri', size: 10 };
     cLoc.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
 
-    // MSL (QTY)
     const cMsl = row.getCell(colMsl);
     cMsl.value = minStock;
     cMsl.numFmt = '#,##0';
     cMsl.font = { name: 'Calibri', size: 10, bold: true };
     cMsl.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // STATUS (PARTS) (live Excel IF formula)
     const cStat = row.getCell(colStatus);
     cStat.value = {
       formula: `IF(${sohColLetter}${rowNum}<=${mslColLetter}${rowNum},"Need Order","In Stock")`,
@@ -748,16 +830,15 @@ export async function exportInventoryToExcel({
     cStat.fill = statusText === 'Need Order' ? fillNeedOrder : fillInStock;
     cStat.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // By. Supplier
     const cSup = row.getCell(colSupplier);
     cSup.value = supplierStr;
     cSup.font = { name: 'Calibri', size: 10 };
     cSup.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
 
-    // PRICE (USD & IDR) & TOTAL PRICE (USD & IDR)
     const { priceUSD, priceIDR } = resolveItemPrices(item);
     const totalPriceUSD = parseFloat((closingStock * priceUSD).toFixed(2));
     const totalPriceIDR = Math.round(closingStock * priceIDR);
+    const totalPriceAUD = convertIdrToAud(totalPriceIDR);
 
     const cPriceUsd = row.getCell(colPriceUsd);
     cPriceUsd.value = priceUSD;
@@ -781,6 +862,16 @@ export async function exportInventoryToExcel({
     cTotPriceUsd.fill = fillSoftYellow;
     cTotPriceUsd.alignment = { horizontal: 'right', vertical: 'middle' };
 
+    const cTotPriceAud = row.getCell(colTotalPriceAud);
+    cTotPriceAud.value = {
+      formula: `ROUND(${totalPriceIdrColLetter}${rowNum}/${DEFAULT_AUD_IDR_RATE},2)`,
+      result: totalPriceAUD,
+    };
+    cTotPriceAud.numFmt = '"A$"#,##0.00';
+    cTotPriceAud.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
+    cTotPriceAud.fill = fillSoftSky;
+    cTotPriceAud.alignment = { horizontal: 'right', vertical: 'middle' };
+
     const cTotPriceIdr = row.getCell(colTotalPriceIdr);
     cTotPriceIdr.value = {
       formula: `${sohColLetter}${rowNum}*${priceIdrColLetter}${rowNum}`,
@@ -791,7 +882,6 @@ export async function exportInventoryToExcel({
     cTotPriceIdr.fill = fillSoftGreen;
     cTotPriceIdr.alignment = { horizontal: 'right', vertical: 'middle' };
 
-    // Apply borders to data row
     for (let c = 1; c <= lastCol; c++) {
       row.getCell(c).border = {
         top: thinBlack,
@@ -802,7 +892,7 @@ export async function exportInventoryToExcel({
     }
   });
 
-  // --- Summary TOTAL row at the bottom ---
+  // Summary TOTAL row at the bottom
   if (items.length > 0) {
     const dataEndRow = dataStartRow + items.length - 1;
     const sumRowNum = dataEndRow + 1;
@@ -829,7 +919,6 @@ export async function exportInventoryToExcel({
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
     }
 
-    // Grand Total Price USD
     const totUsdColLet = getExcelColLetter(colTotalPriceUsd);
     const sumTotUsdCell = sumRow.getCell(colTotalPriceUsd);
     sumTotUsdCell.value = { formula: `SUM(${totUsdColLet}${dataStartRow}:${totUsdColLet}${dataEndRow})` };
@@ -837,7 +926,13 @@ export async function exportInventoryToExcel({
     sumTotUsdCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
     sumTotUsdCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-    // Grand Total Price IDR
+    const totAudColLet = getExcelColLetter(colTotalPriceAud);
+    const sumTotAudCell = sumRow.getCell(colTotalPriceAud);
+    sumTotAudCell.value = { formula: `SUM(${totAudColLet}${dataStartRow}:${totAudColLet}${dataEndRow})` };
+    sumTotAudCell.numFmt = '"A$"#,##0.00';
+    sumTotAudCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
+    sumTotAudCell.alignment = { horizontal: 'right', vertical: 'middle' };
+
     const totIdrColLet = getExcelColLetter(colTotalPriceIdr);
     const sumTotIdrCell = sumRow.getCell(colTotalPriceIdr);
     sumTotIdrCell.value = { formula: `SUM(${totIdrColLet}${dataStartRow}:${totIdrColLet}${dataEndRow})` };
@@ -857,13 +952,11 @@ export async function exportInventoryToExcel({
     }
   }
 
-  // Enable Excel AutoFilter on the bottom header row (Row 3) across all columns
   ws.autoFilter = {
     from: { row: 3, column: 1 },
     to: { row: 3, column: lastCol },
   };
 
-  // Page setup for clean landscape printing from Excel
   ws.pageSetup = {
     orientation: 'landscape',
     fitToPage: true,
@@ -871,14 +964,99 @@ export async function exportInventoryToExcel({
     fitToHeight: 0,
   };
 
-  // =========================================================================
-  // SHEET 2: Detail Transaksi IN-OUT (itemized audit trail for selected month)
-  // =========================================================================
-  const wsDetail = workbook.addWorksheet(`Detail IN-OUT ${monthShortEn} ${year}`, {
+  return detailRows;
+}
+
+function buildDetailSheetName(periods: YearMonthPeriod[]): string {
+  if (periods.length === 1) {
+    const p = periods[0];
+    return `Detail IN-OUT ${MONTH_SHORT_EN[p.month - 1] || 'Mon'} ${p.year}`;
+  }
+  if (periods.length === 2) {
+    const [p1, p2] = periods;
+    const m1 = MONTH_SHORT_EN[p1.month - 1] || 'M1';
+    const m2 = MONTH_SHORT_EN[p2.month - 1] || 'M2';
+    if (p1.year === p2.year) {
+      return `Detail IN-OUT ${m1}-${m2} ${p1.year}`;
+    }
+    return `Detail IN-OUT ${m1}${String(p1.year).slice(-2)}-${m2}${String(p2.year).slice(-2)}`;
+  }
+  return `Detail IN-OUT (${periods.length} Bln)`;
+}
+
+function buildInventoryFileName(periods: YearMonthPeriod[]): string {
+  if (periods.length === 1) {
+    const p = periods[0];
+    const monthNameEn = MONTH_NAMES_EN[p.month - 1] || 'Month';
+    return `Inventory_Sheet_${monthNameEn}_${p.year}.xlsx`;
+  }
+  const allSameYear = periods.every((p) => p.year === periods[0].year);
+  if (periods.length <= 3) {
+    if (allSameYear) {
+      const monthsPart = periods.map((p) => MONTH_SHORT_EN[p.month - 1] || pad2(p.month)).join('_');
+      return `Inventory_Sheet_${monthsPart}_${periods[0].year}.xlsx`;
+    }
+    const parts = periods.map(
+      (p) => `${MONTH_SHORT_EN[p.month - 1] || pad2(p.month)}${p.year}`
+    );
+    return `Inventory_Sheet_${parts.join('_')}.xlsx`;
+  }
+  const first = periods[0];
+  const last = periods[periods.length - 1];
+  const fLabel = `${MONTH_SHORT_EN[first.month - 1] || pad2(first.month)}${first.year}`;
+  const lLabel = `${MONTH_SHORT_EN[last.month - 1] || pad2(last.month)}${last.year}`;
+  return `Inventory_Sheet_${fLabel}_to_${lLabel}_${periods.length}Months.xlsx`;
+}
+
+export async function exportInventoryToExcel({
+  items,
+  receives,
+  issued,
+  pos = [],
+  months,
+  year,
+  month,
+}: ExportInventoryExcelParams): Promise<string> {
+  const periods = normalizeAndSortPeriods(months, year, month);
+
+  const itemLookup = new Map<string, RecordRow>();
+  for (const item of items) {
+    const normCode = String(item.ItemID || '').trim().toLowerCase();
+    if (normCode) itemLookup.set(normCode, item);
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Silver City ERP';
+  workbook.created = new Date();
+
+  const usedSheetNames = new Set<string>();
+  const combinedDetailRows: DetailTxRow[] = [];
+
+  // Create one separate Inventory Sheet per selected month
+  for (const period of periods) {
+    const monthDetails = addMonthlyInventorySheet(workbook, usedSheetNames, {
+      items,
+      receives,
+      issued,
+      pos,
+      itemLookup,
+      year: period.year,
+      month: period.month,
+    });
+    combinedDetailRows.push(...monthDetails);
+  }
+
+  // Create ONE combined Detail Transaksi IN-OUT sheet across all selected months
+  const detailSheetName = sanitizeWorksheetName(
+    buildDetailSheetName(periods),
+    usedSheetNames
+  );
+  const wsDetail = workbook.addWorksheet(detailSheetName, {
     views: [{ state: 'frozen', ySplit: 1 }],
   });
 
   wsDetail.columns = [
+    { header: 'PERIOD', key: 'period', width: 13 },
     { header: 'DATE', key: 'date', width: 14 },
     { header: 'TYPE', key: 'type', width: 10 },
     { header: 'DOC NO.', key: 'docNo', width: 16 },
@@ -890,6 +1068,7 @@ export async function exportInventoryToExcel({
     { header: 'TOTAL PRICE (USD)', key: 'totalPriceUSD', width: 16 },
     { header: 'PRICE (IDR)', key: 'unitPriceIDR', width: 18 },
     { header: 'TOTAL PRICE (IDR)', key: 'totalPriceIDR', width: 20 },
+    { header: 'TOTAL PRICE (AUD)', key: 'totalPriceAUD', width: 16 },
     { header: 'DEPT. / SUPPLIER', key: 'party', width: 24 },
     { header: 'REMARK', key: 'remark', width: 32 },
   ];
@@ -900,25 +1079,43 @@ export async function exportInventoryToExcel({
     cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF000000' } };
     cell.fill = fillCyan;
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
-    cell.border = allThinBorder;
+    cell.border = {
+      top: medBlack,
+      bottom: medBlack,
+      left: thinBlack,
+      right: thinBlack,
+    };
   });
 
-  detailRows.sort((a, b) => a.date.localeCompare(b.date) || a.type.localeCompare(b.type));
+  combinedDetailRows.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.type.localeCompare(b.type) ||
+      a.docNo.localeCompare(b.docNo)
+  );
 
-  detailRows.forEach((dRow) => {
+  let sumInQty = 0;
+  let sumOutQty = 0;
+  combinedDetailRows.forEach((dRow) => {
+    if (dRow.type === 'IN') sumInQty += dRow.qty;
+    else sumOutQty += dRow.qty;
+
     const r = wsDetail.addRow(dRow);
     r.height = 20;
     r.eachCell((cell, colIdx) => {
       cell.font = { name: 'Calibri', size: 10 };
       cell.border = allThinBorder;
-      const isLeft = colIdx === 5 || colIdx === 12 || colIdx === 13;
-      const isRight = colIdx >= 8 && colIdx <= 11;
+      const isLeft = colIdx === 6 || colIdx === 14 || colIdx === 15;
+      const isRight = colIdx >= 9 && colIdx <= 13;
       cell.alignment = {
         horizontal: isLeft ? 'left' : isRight ? 'right' : 'center',
         vertical: 'middle',
-        wrapText: colIdx === 5 || colIdx === 13,
+        wrapText: colIdx === 6 || colIdx === 15,
       };
-      if (colIdx === 2) {
+      if (colIdx === 1) {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E3A5F' } };
+      }
+      if (colIdx === 3) {
         cell.font = {
           name: 'Calibri',
           size: 10,
@@ -927,22 +1124,81 @@ export async function exportInventoryToExcel({
         };
         cell.fill = dRow.type === 'IN' ? fillTotalInData : fillTotalOutData;
       }
-      if (colIdx === 6) {
+      if (colIdx === 7) {
         cell.numFmt = '#,##0';
         cell.font = { name: 'Calibri', size: 10, bold: true };
       }
-      if (colIdx === 8 || colIdx === 9) {
+      if (colIdx === 9 || colIdx === 10) {
         cell.numFmt = '$#,##0.00';
-        if (colIdx === 9) cell.font = { name: 'Calibri', size: 10, bold: true };
+        if (colIdx === 10) cell.font = { name: 'Calibri', size: 10, bold: true };
       }
-      if (colIdx === 10 || colIdx === 11) {
+      if (colIdx === 11 || colIdx === 12) {
         cell.numFmt = '"Rp "#,##0';
-        if (colIdx === 11) cell.font = { name: 'Calibri', size: 10, bold: true };
+        if (colIdx === 12) cell.font = { name: 'Calibri', size: 10, bold: true };
+      }
+      if (colIdx === 13) {
+        cell.numFmt = '"A$"#,##0.00';
+        cell.font = { name: 'Calibri', size: 10, bold: true };
       }
     });
   });
 
-  wsDetail.autoFilter = 'A1:M1';
+  // Summary TOTAL row for combined Detail IN-OUT sheet
+  if (combinedDetailRows.length > 0) {
+    const dataEndRow = 1 + combinedDetailRows.length;
+    const sumRowNum = dataEndRow + 1;
+    const sumRow = wsDetail.getRow(sumRowNum);
+    sumRow.height = 24;
+
+    wsDetail.mergeCells(sumRowNum, 1, sumRowNum, 6);
+    const labelCell = sumRow.getCell(1);
+    labelCell.value = `TOTAL TRANSAKSI (${combinedDetailRows.length} RECORDS | IN: +${sumInQty.toLocaleString('id-ID')} | OUT: -${sumOutQty.toLocaleString('id-ID')})`;
+    labelCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF000000' } };
+    labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const qtySumCell = sumRow.getCell(7);
+    qtySumCell.value = { formula: `SUM(G2:G${dataEndRow})` };
+    qtySumCell.numFmt = '#,##0';
+    qtySumCell.font = { name: 'Calibri', size: 10, bold: true };
+    qtySumCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const usdSumCell = sumRow.getCell(10);
+    usdSumCell.value = { formula: `SUM(J2:J${dataEndRow})` };
+    usdSumCell.numFmt = '$#,##0.00';
+    usdSumCell.font = { name: 'Calibri', size: 10, bold: true };
+    usdSumCell.alignment = { horizontal: 'right', vertical: 'middle' };
+
+    const idrSumCell = sumRow.getCell(12);
+    idrSumCell.value = { formula: `SUM(L2:L${dataEndRow})` };
+    idrSumCell.numFmt = '"Rp "#,##0';
+    idrSumCell.font = { name: 'Calibri', size: 10, bold: true };
+    idrSumCell.alignment = { horizontal: 'right', vertical: 'middle' };
+
+    const audSumCell = sumRow.getCell(13);
+    audSumCell.value = { formula: `SUM(M2:M${dataEndRow})` };
+    audSumCell.numFmt = '"A$"#,##0.00';
+    audSumCell.font = { name: 'Calibri', size: 10, bold: true };
+    audSumCell.alignment = { horizontal: 'right', vertical: 'middle' };
+
+    for (let c = 1; c <= 15; c++) {
+      const cell = sumRow.getCell(c);
+      cell.fill = fillSummaryRow;
+      cell.border = {
+        top: medBlack,
+        bottom: medBlack,
+        left: thinBlack,
+        right: thinBlack,
+      };
+    }
+  }
+
+  wsDetail.autoFilter = 'A1:O1';
+  wsDetail.pageSetup = {
+    orientation: 'landscape',
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+  };
 
   // Generate & trigger download
   const buffer = await workbook.xlsx.writeBuffer();
@@ -950,7 +1206,7 @@ export async function exportInventoryToExcel({
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
   const url = URL.createObjectURL(blob);
-  const fileName = `Inventory_Sheet_${monthNameEn}_${year}.xlsx`;
+  const fileName = buildInventoryFileName(periods);
 
   const link = document.createElement('a');
   link.href = url;

@@ -1,6 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CompanyHeader, DocHeader, RecordRow, TabName } from '../types';
 import { calculateIssuedStockOnHand } from '../utils/stock';
+import { findShipDestinationByName, findSupplierByName } from '../utils/purchaseOrder';
+
+export interface SaveDocFormOptions {
+  silent?: boolean;
+  closeAfter?: boolean;
+  header?: DocHeader;
+  items?: RecordRow[];
+  company?: CompanyHeader;
+  toastMessage?: string;
+}
+
+const stripAuditKeys = (obj: Record<string, any> | undefined | null) => {
+  if (!obj || typeof obj !== 'object') return {};
+  const { UpdatedBy: _uBy, UpdatedAt: _uAt, UpdatedAtISO: _uIso, ...rest } = obj;
+  return rest;
+};
+
+const buildDocFingerprint = (
+  company: CompanyHeader,
+  header: DocHeader,
+  docItems: RecordRow[]
+): string => {
+  try {
+    return JSON.stringify({
+      company,
+      header: stripAuditKeys(header),
+      items: docItems.map((row) => stripAuditKeys(row)),
+    });
+  } catch {
+    return '';
+  }
+};
 
 interface DocBlueprintModalProps {
   activeTab?: TabName;
@@ -16,8 +48,10 @@ interface DocBlueprintModalProps {
   items?: RecordRow[];
   receives?: RecordRow[];
   issued?: RecordRow[];
+  suppliers?: RecordRow[];
+  shipDestinations?: RecordRow[];
   onClose: () => void;
-  onSaveDocForm: () => void;
+  onSaveDocForm: (options?: SaveDocFormOptions) => void;
   canEdit?: boolean;
 }
 
@@ -35,11 +69,151 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
   items = [],
   receives = [],
   issued = [],
+  suppliers = [],
+  shipDestinations = [],
   onClose,
   onSaveDocForm,
   canEdit = true
 }) => {
   const effectiveEditMode = canEdit && isHeaderEditMode;
+
+  const currentFingerprint = useMemo(
+    () => buildDocFingerprint(companyHeader, printDocHeader, printDocItems),
+    [companyHeader, printDocHeader, printDocItems]
+  );
+  const lastSavedFingerprintRef = useRef<string>(currentFingerprint);
+  const latestPayloadRef = useRef({
+    company: companyHeader,
+    header: printDocHeader,
+    items: printDocItems,
+    fingerprint: currentFingerprint,
+  });
+  latestPayloadRef.current = {
+    company: companyHeader,
+    header: printDocHeader,
+    items: printDocItems,
+    fingerprint: currentFingerprint,
+  };
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+
+  const clearAutoSaveTimer = () => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+  };
+
+  const flushAutoSave = (opts: { silent: boolean; closeAfter: boolean; toastMessage?: string }) => {
+    clearAutoSaveTimer();
+    if (!canEdit) return false;
+    const latest = latestPayloadRef.current;
+    if (latest.fingerprint === lastSavedFingerprintRef.current) {
+      return false;
+    }
+    lastSavedFingerprintRef.current = latest.fingerprint;
+    onSaveDocForm({
+      silent: opts.silent,
+      closeAfter: opts.closeAfter,
+      toastMessage: opts.toastMessage,
+      header: latest.header,
+      items: latest.items,
+      company: latest.company,
+    });
+    if (!opts.closeAfter) {
+      setAutoSaveStatus('saved');
+    }
+    return true;
+  };
+
+  useEffect(() => {
+    if (!canEdit) return;
+    if (currentFingerprint === lastSavedFingerprintRef.current) return;
+
+    setAutoSaveStatus('saving');
+    clearAutoSaveTimer();
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      flushAutoSave({ silent: true, closeAfter: false });
+    }, 700);
+
+    return () => {
+      clearAutoSaveTimer();
+    };
+  }, [currentFingerprint, canEdit]);
+
+  const handleToggleEditMode = () => {
+    if (isHeaderEditMode) {
+      flushAutoSave({ silent: true, closeAfter: false });
+    }
+    setIsHeaderEditMode(!isHeaderEditMode);
+  };
+
+  const handleCloseModal = () => {
+    clearAutoSaveTimer();
+    if (canEdit && latestPayloadRef.current.fingerprint !== lastSavedFingerprintRef.current) {
+      flushAutoSave({
+        silent: false,
+        closeAfter: true,
+        toastMessage: 'Perubahan form otomatis tersimpan!',
+      });
+      return;
+    }
+    onClose();
+  };
+
+  const handleManualSaveAndClose = () => {
+    clearAutoSaveTimer();
+    if (!canEdit) {
+      onClose();
+      return;
+    }
+    const latest = latestPayloadRef.current;
+    lastSavedFingerprintRef.current = latest.fingerprint;
+    onSaveDocForm({
+      silent: false,
+      closeAfter: true,
+      toastMessage: 'Form berhasil disimpan!',
+      header: latest.header,
+      items: latest.items,
+      company: latest.company,
+    });
+  };
+
+  const handleVendorNameChange = (nextName: string) => {
+    const matched = findSupplierByName(suppliers, nextName);
+    setPrintDocHeader(prev => {
+      if (matched) {
+        return {
+          ...prev,
+          VendorName: String(matched.SupplierName || nextName),
+          VendorAddress: String(matched.Address || ''),
+          VendorCity: String(matched.City || ''),
+          VendorContact: String(matched.ContactPerson || ''),
+          VendorPhone: String(matched.Phone || ''),
+          VendorEmail: String(matched.Email || ''),
+        };
+      }
+      return { ...prev, VendorName: nextName };
+    });
+  };
+
+  const handleShipToNameChange = (nextName: string) => {
+    const matched = findShipDestinationByName(shipDestinations, nextName);
+    setPrintDocHeader(prev => {
+      if (matched) {
+        return {
+          ...prev,
+          ShipToName: String(matched.DestinationName || nextName),
+          ShipToAddress: String(matched.Address || ''),
+          ShipToContact: String(matched.ContactPerson || ''),
+          ShipToPhone: String(matched.Phone || ''),
+          ShipToEmail: String(matched.Email || ''),
+        };
+      }
+      return { ...prev, ShipToName: nextName };
+    });
+  };
   const docLastEditBy =
     printDocHeader.UpdatedBy ||
     printDocItems.find((r) => r && r.UpdatedBy)?.UpdatedBy ||
@@ -132,6 +306,7 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
   };
 
   const handlePrintDocument = () => {
+    flushAutoSave({ silent: true, closeAfter: false });
     if (isHeaderEditMode) {
       setIsHeaderEditMode(false);
       const restoreEditMode = () => {
@@ -395,7 +570,7 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
             {canEdit ? (
               <button
                 type="button"
-                onClick={() => setIsHeaderEditMode(!isHeaderEditMode)}
+                onClick={handleToggleEditMode}
                 className={`px-3.5 py-2 rounded-xl text-sm font-bold transition flex items-center gap-2 cursor-pointer ${
                   effectiveEditMode ? 'bg-yellow-400 text-slate-900 shadow-xs' : 'bg-slate-800 text-slate-300 hover:text-white'
                 }`}
@@ -409,7 +584,14 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                 <span>Hanya Lihat</span>
               </span>
             )}
-            <button onClick={onClose} className="text-slate-400 hover:text-white text-xl cursor-pointer px-2">&times;</button>
+            <button
+              type="button"
+              onClick={handleCloseModal}
+              title={canEdit ? 'Simpan otomatis & tutup form' : 'Tutup form'}
+              className="text-slate-400 hover:text-white text-xl cursor-pointer px-2"
+            >
+              &times;
+            </button>
           </div>
         </div>
 
@@ -449,46 +631,68 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                       PURCHASE ORDER
                     </h1>
 
-                    <div className="border border-black text-[10px] font-bold divide-y divide-black bg-white min-w-[200px]">
-                      <div className="flex justify-between p-1 px-2">
-                        <span className="text-black">Date :</span>
-                        {isHeaderEditMode ? (
+                    <div className="border border-black text-[10px] font-bold divide-y divide-black bg-white min-w-[235px]">
+                      <div className="grid grid-cols-[78px_10px_1fr] items-center p-1 px-2 gap-x-1">
+                        <span className="text-black whitespace-nowrap">Date</span>
+                        <span className="text-black text-center">:</span>
+                        {effectiveEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.Date || '4/08/2026'}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Date: e.target.value }))}
-                            className="text-right bg-yellow-50 font-bold outline-none w-24"
+                            className="w-full text-right bg-yellow-50 font-bold outline-none"
                           />
                         ) : (
-                          <span>{formatShortDate(printDocHeader.Date)}</span>
+                          <span className="text-right">{formatShortDate(printDocHeader.Date)}</span>
                         )}
                       </div>
 
-                      <div className="flex justify-between p-1 px-2">
-                        <span className="text-black">PO :</span>
-                        {isHeaderEditMode ? (
+                      <div className="grid grid-cols-[78px_10px_1fr] items-center p-1 px-2 gap-x-1">
+                        <span className="text-black whitespace-nowrap">PO</span>
+                        <span className="text-black text-center">:</span>
+                        {effectiveEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.RequestID || printDocId || '000093'}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, RequestID: e.target.value }))}
-                            className="text-right bg-yellow-50 font-bold outline-none w-24"
+                            className="w-full text-right bg-yellow-50 font-bold outline-none"
                           />
                         ) : (
-                          <span>{printDocHeader.RequestID || printDocId || '000093'}</span>
+                          <span className="text-right">{printDocHeader.RequestID || printDocId || '000093'}</span>
                         )}
                       </div>
 
-                      <div className="flex justify-between p-1 px-2">
-                        <span className="text-black">Quotation :</span>
-                        {isHeaderEditMode ? (
+                      <div className="grid grid-cols-[78px_10px_1fr] items-center p-1 px-2 gap-x-1">
+                        <span className="text-black whitespace-nowrap">No. MREQ</span>
+                        <span className="text-black text-center">:</span>
+                        {effectiveEditMode ? (
                           <input
                             type="text"
-                            value={printDocHeader.Quotation || 'Penawaran Harga'}
-                            onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Quotation: e.target.value }))}
-                            className="text-right bg-yellow-50 font-bold outline-none w-28"
+                            value={printDocHeader.MrqRef || ''}
+                            onChange={(e) => setPrintDocHeader(prev => ({ ...prev, MrqRef: e.target.value }))}
+                            placeholder="MRQ-0001"
+                            className="w-full text-right bg-yellow-50 font-bold outline-none"
                           />
                         ) : (
-                          <span>{printDocHeader.Quotation || 'Penawaran Harga'}</span>
+                          <span className="text-right">{printDocHeader.MrqRef || '-'}</span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[78px_10px_1fr] items-center p-1 px-2 gap-x-1">
+                        <span className="text-black whitespace-nowrap">Quotation</span>
+                        <span className="text-black text-center">:</span>
+                        {effectiveEditMode ? (
+                          <input
+                            type="text"
+                            value={printDocHeader.Quotation === 'Penawaran Harga' ? '' : (printDocHeader.Quotation ?? '')}
+                            onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Quotation: e.target.value }))}
+                            placeholder="Input Quotation"
+                            className="w-full text-right bg-yellow-50 font-bold outline-none"
+                          />
+                        ) : (
+                          <span className="text-right min-h-[14px]">
+                            {printDocHeader.Quotation === 'Penawaran Harga' ? '' : (printDocHeader.Quotation || '')}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -504,27 +708,49 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
 
                   <div className="grid grid-cols-2 divide-x divide-black p-2.5 min-h-[110px] text-black">
                     {/* VENDOR */}
-                    <div className="pr-3 space-y-1">
-                      {isHeaderEditMode ? (
+                    <div className="pr-3 space-y-1 min-w-0">
+                      {effectiveEditMode ? (
                         <div className="space-y-1.5">
                           <div>
-                            <label className="text-[9px] font-bold text-slate-500 uppercase block">Vendor Name</label>
+                            <div className="flex items-center justify-between gap-1 mb-0.5">
+                              <label className="text-[9px] font-bold text-slate-500 uppercase block">Vendor Name</label>
+                              {suppliers.length > 0 && (
+                                <select
+                                  value={findSupplierByName(suppliers, printDocHeader.VendorName)?.SupplierName || ''}
+                                  onChange={(e) => {
+                                    if (e.target.value) handleVendorNameChange(e.target.value);
+                                  }}
+                                  className="text-[9px] font-bold bg-amber-100 text-slate-900 border border-amber-300 rounded px-1 py-0.5 outline-none cursor-pointer max-w-[140px]"
+                                  title="Pilih dari tabel Suppliers untuk auto-isi alamat & kontak"
+                                >
+                                  <option value="">Pilih Master Supplier...</option>
+                                  {suppliers
+                                    .filter((s) => String(s.SupplierName || '').trim() !== '')
+                                    .map((s, idx) => (
+                                      <option key={`po-sup-${idx}-${s.SupplierName}`} value={String(s.SupplierName).trim()}>
+                                        {s.SupplierName}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            </div>
                             <input
                               type="text"
+                              list="suppliers-datalist"
                               value={printDocHeader.VendorName || ''}
-                              onChange={(e) => setPrintDocHeader(prev => ({ ...prev, VendorName: e.target.value }))}
+                              onChange={(e) => handleVendorNameChange(e.target.value)}
                               className="w-full font-bold border-b border-slate-300 outline-none bg-yellow-50 px-1 py-0.5 text-xs"
                               placeholder="Nama Vendor / Supplier"
                             />
                           </div>
                           <div>
                             <label className="text-[9px] font-bold text-slate-500 uppercase block">Address & City</label>
-                            <div className="grid grid-cols-3 gap-1">
-                              <input
-                                type="text"
+                            <div className="grid grid-cols-3 gap-1 items-start">
+                              <textarea
+                                rows={2}
                                 value={printDocHeader.VendorAddress || ''}
                                 onChange={(e) => setPrintDocHeader(prev => ({ ...prev, VendorAddress: e.target.value }))}
-                                className="col-span-2 border-b border-slate-300 outline-none bg-yellow-50 px-1 py-0.5 text-xs"
+                                className="col-span-2 border border-slate-300 rounded-xs outline-none bg-yellow-50 px-1.5 py-1 text-xs leading-snug whitespace-pre-wrap break-words resize-y"
                                 placeholder="Alamat Vendor"
                               />
                               <input
@@ -570,11 +796,11 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="space-y-1">
-                          <p className="font-extrabold text-[11px] min-h-[16px]">
+                        <div className="space-y-1 min-w-0">
+                          <p className="font-extrabold text-[11px] min-h-[16px] whitespace-pre-wrap break-words leading-snug">
                             {printDocHeader.VendorName || ''}
                           </p>
-                          <p className="text-[10px] min-h-[14px]">
+                          <p className="text-[10px] min-h-[14px] whitespace-pre-wrap break-words leading-snug">
                             {printDocHeader.VendorAddress ? (
                               <>
                                 {printDocHeader.VendorAddress}
@@ -584,36 +810,70 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                               printDocHeader.VendorCity || ''
                             )}
                           </p>
-                          <div className="pt-1 space-y-0.5 text-[10px]">
-                            <p><span className="font-bold">Contact :</span> {printDocHeader.VendorContact || ''}</p>
-                            <p><span className="font-bold">Phone :</span> {printDocHeader.VendorPhone || ''}</p>
-                            <p><span className="font-bold">Email :</span> {printDocHeader.VendorEmail || ''}</p>
+                          <div className="pt-1 space-y-0.5 text-[10px] break-words">
+                            <div className="grid grid-cols-[58px_10px_1fr] items-start gap-x-0.5">
+                              <span className="font-bold">Contact</span>
+                              <span className="font-bold text-center">:</span>
+                              <span className="break-words">{printDocHeader.VendorContact || ''}</span>
+                            </div>
+                            <div className="grid grid-cols-[58px_10px_1fr] items-start gap-x-0.5">
+                              <span className="font-bold">Phone</span>
+                              <span className="font-bold text-center">:</span>
+                              <span className="break-words">{printDocHeader.VendorPhone || ''}</span>
+                            </div>
+                            <div className="grid grid-cols-[58px_10px_1fr] items-start gap-x-0.5">
+                              <span className="font-bold">Email</span>
+                              <span className="font-bold text-center">:</span>
+                              <span className="break-words">{printDocHeader.VendorEmail || ''}</span>
+                            </div>
                           </div>
                         </div>
                       )}
                     </div>
 
                     {/* SHIP TO */}
-                    <div className="pl-3 space-y-1">
-                      {isHeaderEditMode ? (
+                    <div className="pl-3 space-y-1 min-w-0">
+                      {effectiveEditMode ? (
                         <div className="space-y-1.5">
                           <div>
-                            <label className="text-[9px] font-bold text-slate-500 uppercase block">Ship To / Destination</label>
+                            <div className="flex items-center justify-between gap-1 mb-0.5">
+                              <label className="text-[9px] font-bold text-slate-500 uppercase block">Ship To / Destination</label>
+                              {shipDestinations.length > 0 && (
+                                <select
+                                  value={findShipDestinationByName(shipDestinations, printDocHeader.ShipToName)?.DestinationName || ''}
+                                  onChange={(e) => {
+                                    if (e.target.value) handleShipToNameChange(e.target.value);
+                                  }}
+                                  className="text-[9px] font-bold bg-sky-100 text-slate-900 border border-sky-300 rounded px-1 py-0.5 outline-none cursor-pointer max-w-[150px]"
+                                  title="Pilih dari tabel Ship Destination untuk auto-isi alamat & kontak"
+                                >
+                                  <option value="">Pilih Ship Destination...</option>
+                                  {shipDestinations
+                                    .filter((d) => String(d.DestinationName || '').trim() !== '')
+                                    .map((d, idx) => (
+                                      <option key={`po-dest-${idx}-${d.DestinationName}`} value={String(d.DestinationName).trim()}>
+                                        {d.DestinationName}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            </div>
                             <input
                               type="text"
+                              list="ship-destinations-datalist"
                               value={printDocHeader.ShipToName || ''}
-                              onChange={(e) => setPrintDocHeader(prev => ({ ...prev, ShipToName: e.target.value }))}
+                              onChange={(e) => handleShipToNameChange(e.target.value)}
                               className="w-full font-bold border-b border-slate-300 outline-none bg-yellow-50 px-1 py-0.5 text-xs"
                               placeholder="Nama Penerima / Lokasi"
                             />
                           </div>
                           <div>
                             <label className="text-[9px] font-bold text-slate-500 uppercase block">Delivery Address</label>
-                            <input
-                              type="text"
+                            <textarea
+                              rows={2}
                               value={printDocHeader.ShipToAddress || ''}
                               onChange={(e) => setPrintDocHeader(prev => ({ ...prev, ShipToAddress: e.target.value }))}
-                              className="w-full border-b border-slate-300 outline-none bg-yellow-50 px-1 py-0.5 text-xs"
+                              className="w-full border border-slate-300 rounded-xs outline-none bg-yellow-50 px-1.5 py-1 text-xs leading-snug whitespace-pre-wrap break-words resize-y"
                               placeholder="Alamat Lengkap Pengiriman"
                             />
                           </div>
@@ -651,17 +911,29 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="space-y-1">
-                          <p className="font-extrabold text-[11px] min-h-[16px]">
+                        <div className="space-y-1 min-w-0">
+                          <p className="font-extrabold text-[11px] min-h-[16px] whitespace-pre-wrap break-words leading-snug">
                             {printDocHeader.ShipToName || ''}
                           </p>
-                          <p className="text-[10px] min-h-[14px]">
+                          <p className="text-[10px] min-h-[14px] whitespace-pre-wrap break-words leading-snug">
                             {printDocHeader.ShipToAddress || ''}
                           </p>
-                          <div className="pt-1 space-y-0.5 text-[10px]">
-                            <p><span className="font-bold">Contact :</span> {printDocHeader.ShipToContact || ''}</p>
-                            <p><span className="font-bold">Phone :</span> {printDocHeader.ShipToPhone || ''}</p>
-                            <p><span className="font-bold">Email :</span> {printDocHeader.ShipToEmail || ''}</p>
+                          <div className="pt-1 space-y-0.5 text-[10px] break-words">
+                            <div className="grid grid-cols-[58px_10px_1fr] items-start gap-x-0.5">
+                              <span className="font-bold">Contact</span>
+                              <span className="font-bold text-center">:</span>
+                              <span className="break-words">{printDocHeader.ShipToContact || ''}</span>
+                            </div>
+                            <div className="grid grid-cols-[58px_10px_1fr] items-start gap-x-0.5">
+                              <span className="font-bold">Phone</span>
+                              <span className="font-bold text-center">:</span>
+                              <span className="break-words">{printDocHeader.ShipToPhone || ''}</span>
+                            </div>
+                            <div className="grid grid-cols-[58px_10px_1fr] items-start gap-x-0.5">
+                              <span className="font-bold">Email</span>
+                              <span className="font-bold text-center">:</span>
+                              <span className="break-words">{printDocHeader.ShipToEmail || ''}</span>
+                            </div>
                           </div>
                         </div>
                       )}
@@ -677,11 +949,63 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                     <div className="p-1 border-r border-white">F.O.B.</div>
                     <div className="p-1">SHIPPING TERMS</div>
                   </div>
-                  <div className="grid grid-cols-4 divide-x divide-black p-1 text-center font-semibold text-black min-h-[22px]">
-                    <div>{isHeaderEditMode ? <input type="text" value={printDocHeader.Requisitioner || ''} onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Requisitioner: e.target.value }))} className="w-full text-center bg-yellow-50 outline-none" /> : printDocHeader.Requisitioner || ''}</div>
-                    <div>{isHeaderEditMode ? <input type="text" value={printDocHeader.ShipVia || ''} onChange={(e) => setPrintDocHeader(prev => ({ ...prev, ShipVia: e.target.value }))} className="w-full text-center bg-yellow-50 outline-none" /> : printDocHeader.ShipVia || ''}</div>
-                    <div>{isHeaderEditMode ? <input type="text" value={printDocHeader.Fob || ''} onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Fob: e.target.value }))} className="w-full text-center bg-yellow-50 outline-none" /> : printDocHeader.Fob || ''}</div>
-                    <div>{isHeaderEditMode ? <input type="text" value={printDocHeader.ShippingTerms || ''} onChange={(e) => setPrintDocHeader(prev => ({ ...prev, ShippingTerms: e.target.value }))} className="w-full text-center bg-yellow-50 outline-none" /> : printDocHeader.ShippingTerms || ''}</div>
+                  <div className="grid grid-cols-4 divide-x divide-black text-center font-semibold text-black min-h-[26px]">
+                    <div className="p-1 min-w-0 flex items-center justify-center">
+                      {effectiveEditMode ? (
+                        <textarea
+                          rows={2}
+                          value={printDocHeader.Requisitioner || ''}
+                          onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Requisitioner: e.target.value }))}
+                          className="w-full text-center bg-yellow-50 outline-none whitespace-pre-wrap break-words leading-snug resize-y px-1 py-0.5 text-[10px] font-semibold"
+                        />
+                      ) : (
+                        <div className="w-full whitespace-pre-wrap break-words leading-snug text-center">
+                          {printDocHeader.Requisitioner || ''}
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-1 min-w-0 flex items-center justify-center">
+                      {effectiveEditMode ? (
+                        <textarea
+                          rows={2}
+                          value={printDocHeader.ShipVia || ''}
+                          onChange={(e) => setPrintDocHeader(prev => ({ ...prev, ShipVia: e.target.value }))}
+                          className="w-full text-center bg-yellow-50 outline-none whitespace-pre-wrap break-words leading-snug resize-y px-1 py-0.5 text-[10px] font-semibold"
+                        />
+                      ) : (
+                        <div className="w-full whitespace-pre-wrap break-words leading-snug text-center">
+                          {printDocHeader.ShipVia || ''}
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-1 min-w-0 flex items-center justify-center">
+                      {effectiveEditMode ? (
+                        <textarea
+                          rows={2}
+                          value={printDocHeader.Fob || ''}
+                          onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Fob: e.target.value }))}
+                          className="w-full text-center bg-yellow-50 outline-none whitespace-pre-wrap break-words leading-snug resize-y px-1 py-0.5 text-[10px] font-semibold"
+                        />
+                      ) : (
+                        <div className="w-full whitespace-pre-wrap break-words leading-snug text-center">
+                          {printDocHeader.Fob || ''}
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-1 min-w-0 flex items-center justify-center">
+                      {effectiveEditMode ? (
+                        <textarea
+                          rows={2}
+                          value={printDocHeader.ShippingTerms || ''}
+                          onChange={(e) => setPrintDocHeader(prev => ({ ...prev, ShippingTerms: e.target.value }))}
+                          className="w-full text-center bg-yellow-50 outline-none whitespace-pre-wrap break-words leading-snug resize-y px-1 py-0.5 text-[10px] font-semibold"
+                        />
+                      ) : (
+                        <div className="w-full whitespace-pre-wrap break-words leading-snug text-center">
+                          {printDocHeader.ShippingTerms || ''}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -927,24 +1251,24 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                   {/* Right Header Metadata Table */}
                   <div className="col-span-7 bg-white p-2.5 text-[11px] font-bold flex flex-col justify-center space-y-1">
                     
-                    <div className="flex items-center">
-                      <span className="w-24 shrink-0 text-black">MIS No</span>
-                      <span className="mr-2">:</span>
+                    <div className="grid grid-cols-[104px_12px_1fr] items-center gap-x-1">
+                      <span className="text-black whitespace-nowrap">MIS No</span>
+                      <span className="text-center text-black">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="text"
                           value={printDocHeader.RequestID || printDocId}
                           onChange={(e) => setPrintDocHeader(prev => ({ ...prev, RequestID: e.target.value }))}
-                          className="flex-1 px-1.5 py-0.5 border border-slate-400 rounded text-xs font-bold text-blue-900 bg-yellow-50 outline-none"
+                          className="w-full px-1.5 py-0.5 border border-slate-400 rounded text-xs font-bold text-blue-900 bg-yellow-50 outline-none"
                         />
                       ) : (
                         <span className="font-extrabold text-black">{printDocHeader.RequestID || printDocId}</span>
                       )}
                     </div>
 
-                    <div className="flex items-center">
-                      <span className="w-24 shrink-0 text-black">DATE</span>
-                      <span className="mr-2">:</span>
+                    <div className="grid grid-cols-[104px_12px_1fr] items-center gap-x-1">
+                      <span className="text-black whitespace-nowrap">DATE</span>
+                      <span className="text-center text-black">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="date"
@@ -961,32 +1285,32 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                               )
                             );
                           }}
-                          className="flex-1 px-1.5 py-0.5 border border-slate-400 rounded text-xs font-semibold bg-yellow-50 outline-none"
+                          className="w-full px-1.5 py-0.5 border border-slate-400 rounded text-xs font-semibold bg-yellow-50 outline-none"
                         />
                       ) : (
                         <span className="text-blue-900 font-semibold">{formatLongDate(printDocHeader.Date)}</span>
                       )}
                     </div>
 
-                    <div className="flex items-center">
-                      <span className="w-24 shrink-0 text-black">WELL NAME</span>
-                      <span className="mr-2">:</span>
+                    <div className="grid grid-cols-[104px_12px_1fr] items-center gap-x-1">
+                      <span className="text-black whitespace-nowrap">WELL NAME</span>
+                      <span className="text-center text-black">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="text"
                           value={printDocHeader.WellLoc || ''}
                           onChange={(e) => setPrintDocHeader(prev => ({ ...prev, WellLoc: e.target.value }))}
                           placeholder="Well Name"
-                          className="flex-1 px-1.5 py-0.5 border border-slate-400 rounded text-xs font-semibold bg-yellow-50 outline-none"
+                          className="w-full px-1.5 py-0.5 border border-slate-400 rounded text-xs font-semibold bg-yellow-50 outline-none"
                         />
                       ) : (
                         <span className="text-black font-semibold uppercase">{printDocHeader.WellLoc || ''}</span>
                       )}
                     </div>
 
-                    <div className="flex items-center">
-                      <span className="w-24 shrink-0 text-black">RIG NAME</span>
-                      <span className="mr-2">:</span>
+                    <div className="grid grid-cols-[104px_12px_1fr] items-center gap-x-1">
+                      <span className="text-black whitespace-nowrap">RIG NAME</span>
+                      <span className="text-center text-black">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="text"
@@ -994,7 +1318,7 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                           value={printDocHeader.RigName || 'Rig Silver City 20'}
                           onChange={(e) => setPrintDocHeader(prev => ({ ...prev, RigName: e.target.value }))}
                           placeholder="Rig Name"
-                          className="flex-1 px-1.5 py-0.5 border border-slate-400 rounded text-xs font-semibold bg-yellow-50 outline-none"
+                          className="w-full px-1.5 py-0.5 border border-slate-400 rounded text-xs font-semibold bg-yellow-50 outline-none"
                         />
                       ) : (
                         <span className="text-blue-900 font-bold uppercase">{printDocHeader.RigName || 'Rig Silver City 20'}</span>
@@ -1327,69 +1651,91 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                     {/* Left Side Metadata */}
                     <div className="space-y-1">
                       {/* RECVD & POSTED BY */}
-                      <div className="flex items-center">
-                        <span className="w-36 shrink-0">RECVD & POSTED BY :</span>
+                      <div className="grid grid-cols-[148px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">RECVD &amp; POSTED BY</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.RecvdPostedBy || 'WAREHOUSE RIG SCD #20'}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, RecvdPostedBy: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 border-b border-black text-blue-900 font-bold uppercase px-1">
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1">
                             {printDocHeader.RecvdPostedBy || 'WAREHOUSE RIG SCD #20'}
                           </span>
                         )}
                       </div>
 
                       {/* MRQ REFFERENCE */}
-                      <div className="flex items-center">
-                        <span className="w-36 shrink-0">MRQ REFFERENCE :</span>
+                      <div className="grid grid-cols-[148px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">MRQ REFFERENCE</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.MrqRef || ''}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, MrqRef: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
                             {printDocHeader.MrqRef || ''}
                           </span>
                         )}
                       </div>
 
                       {/* WELL / LOCATION */}
-                      <div className="flex items-center">
-                        <span className="w-36 shrink-0">WELL / LOCATION :</span>
+                      <div className="grid grid-cols-[148px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">WELL / LOCATION</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.WellLoc || 'YARD - PAMANUKAN'}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, WellLoc: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 border-b border-black text-blue-900 font-bold uppercase px-1">
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1">
                             {printDocHeader.WellLoc || 'YARD - PAMANUKAN'}
                           </span>
                         )}
                       </div>
 
                       {/* PROJECT NAME */}
-                      <div className="flex items-center">
-                        <span className="w-36 shrink-0">PROJECT NAME :</span>
+                      <div className="grid grid-cols-[148px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">PROJECT NAME</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.Project || ''}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Project: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
                             {printDocHeader.Project || ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* MAIN GROUP (aligned cleanly with left metadata colons) */}
+                      <div className="grid grid-cols-[148px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">MAIN GROUP</span>
+                        <span className="text-center">:</span>
+                        {isHeaderEditMode ? (
+                          <input
+                            type="text"
+                            value={printDocHeader.MainGroup || ''}
+                            onChange={(e) => setPrintDocHeader(prev => ({ ...prev, MainGroup: e.target.value }))}
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                          />
+                        ) : (
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
+                            {printDocHeader.MainGroup || ''}
                           </span>
                         )}
                       </div>
@@ -1398,95 +1744,78 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                     {/* Right Side Metadata */}
                     <div className="space-y-1">
                       {/* MRR No. */}
-                      <div className="flex items-center">
-                        <span className="w-24 shrink-0">MRR No.</span>
-                        <span className="mr-1">:</span>
+                      <div className="grid grid-cols-[84px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">MRR No.</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.RequestID || printDocId}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, RequestID: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 text-blue-900 font-bold px-1">
+                          <span className="text-blue-900 font-bold px-1">
                             {printDocHeader.RequestID || printDocId}
                           </span>
                         )}
                       </div>
 
                       {/* DEPT. */}
-                      <div className="flex items-center">
-                        <span className="w-24 shrink-0">DEPT.</span>
-                        <span className="mr-1">:</span>
+                      <div className="grid grid-cols-[84px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">DEPT.</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.Department || 'DRILLING'}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Department: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 border-b border-black text-blue-900 font-bold uppercase px-1">
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1">
                             {printDocHeader.Department || 'DRILLING'}
                           </span>
                         )}
                       </div>
 
                       {/* SUPPLIER */}
-                      <div className="flex items-center">
-                        <span className="w-24 shrink-0">SUPPLIER</span>
-                        <span className="mr-1">:</span>
+                      <div className="grid grid-cols-[84px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">SUPPLIER</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.Supplier || printDocHeader.VendorName || ''}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, Supplier: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
                             {printDocHeader.Supplier || printDocHeader.VendorName || ''}
                           </span>
                         )}
                       </div>
 
                       {/* P.O No. */}
-                      <div className="flex items-center">
-                        <span className="w-24 shrink-0">P.O No.</span>
-                        <span className="mr-1">:</span>
+                      <div className="grid grid-cols-[84px_10px_1fr] items-center gap-x-1">
+                        <span className="whitespace-nowrap">P.O No.</span>
+                        <span className="text-center">:</span>
                         {isHeaderEditMode ? (
                           <input
                             type="text"
                             value={printDocHeader.PoNo || ''}
                             onChange={(e) => setPrintDocHeader(prev => ({ ...prev, PoNo: e.target.value }))}
-                            className="flex-1 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
+                            className="w-full border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
                           />
                         ) : (
-                          <span className="flex-1 border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
+                          <span className="border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
                             {printDocHeader.PoNo || ''}
                           </span>
                         )}
                       </div>
                     </div>
 
-                  </div>
-
-                  {/* MAIN GROUP */}
-                  <div className="flex items-center pt-0.5">
-                    <span className="w-28 shrink-0">MAIN GROUP :</span>
-                    {isHeaderEditMode ? (
-                      <input
-                        type="text"
-                        value={printDocHeader.MainGroup || ''}
-                        onChange={(e) => setPrintDocHeader(prev => ({ ...prev, MainGroup: e.target.value }))}
-                        className="w-48 border-b border-black text-blue-900 font-bold px-1 bg-yellow-50 outline-none"
-                      />
-                    ) : (
-                      <span className="w-48 border-b border-black text-blue-900 font-bold uppercase px-1 min-h-[16px]">
-                        {printDocHeader.MainGroup || ''}
-                      </span>
-                    )}
                   </div>
                 </div>
 
@@ -1852,10 +2181,10 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="p-2 space-y-1 text-[11px] bg-white">
-                    <div className="flex justify-between items-center gap-1">
-                      <span className="font-bold text-slate-700 shrink-0">{printDocHeader.DocNoLabel || 'MRQ No.'}</span>
-                      <span className="shrink-0">:</span>
+                  <div className="p-2.5 space-y-1 text-[11px] bg-white flex flex-col justify-center">
+                    <div className="grid grid-cols-[136px_12px_1fr] items-center gap-x-1">
+                      <span className="font-bold text-slate-700 whitespace-nowrap">{printDocHeader.DocNoLabel || 'MRQ No.'}</span>
+                      <span className="text-center font-bold text-slate-700">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="text"
@@ -1868,9 +2197,9 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                       )}
                     </div>
 
-                    <div className="flex justify-between items-center gap-1">
-                      <span className="font-bold text-slate-700 shrink-0">DATE</span>
-                      <span className="shrink-0">:</span>
+                    <div className="grid grid-cols-[136px_12px_1fr] items-center gap-x-1">
+                      <span className="font-bold text-slate-700 whitespace-nowrap">DATE</span>
+                      <span className="text-center font-bold text-slate-700">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="date"
@@ -1883,9 +2212,9 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                       )}
                     </div>
 
-                    <div className="flex justify-between items-center gap-1">
-                      <span className="font-bold text-slate-700 shrink-0">WELL / LOC.</span>
-                      <span className="shrink-0">:</span>
+                    <div className="grid grid-cols-[136px_12px_1fr] items-center gap-x-1">
+                      <span className="font-bold text-slate-700 whitespace-nowrap">WELL / LOC.</span>
+                      <span className="text-center font-bold text-slate-700">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="text"
@@ -1898,9 +2227,9 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                       )}
                     </div>
 
-                    <div className="flex justify-between items-center gap-1">
-                      <span className="font-bold text-slate-700 shrink-0">RIG NAME</span>
-                      <span className="shrink-0">:</span>
+                    <div className="grid grid-cols-[136px_12px_1fr] items-center gap-x-1">
+                      <span className="font-bold text-slate-700 whitespace-nowrap">RIG NAME</span>
+                      <span className="text-center font-bold text-slate-700">:</span>
                       {isHeaderEditMode ? (
                         <input
                           type="text"
@@ -1913,10 +2242,10 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                       )}
                     </div>
 
-                    <div className="flex justify-between items-center gap-1">
-                      <span className="font-bold text-slate-700 shrink-0">DEPT</span>
-                      <span className="shrink-0">:</span>
-                      {isHeaderEditMode ? (
+                    <div className="grid grid-cols-[136px_12px_1fr] items-center gap-x-1">
+                      <span className="font-bold text-slate-700 whitespace-nowrap">DEPT</span>
+                      <span className="text-center font-bold text-slate-700">:</span>
+                      {effectiveEditMode ? (
                         <input
                           type="text"
                           value={printDocHeader.Department || ''}
@@ -1934,11 +2263,57 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                         <span>{printDocHeader.Department}</span>
                       )}
                     </div>
+
+                    <div className="grid grid-cols-[136px_12px_1fr] items-center gap-x-1">
+                      <span className="font-bold text-slate-700 whitespace-nowrap">PRIORITY STATUS</span>
+                      <span className="text-center font-bold text-slate-700">:</span>
+                      {effectiveEditMode ? (
+                        <select
+                          value={printDocHeader.Priority || 'Normal'}
+                          onChange={(e) => {
+                            const nextPriority = e.target.value;
+                            setPrintDocHeader(prev => ({ ...prev, Priority: nextPriority }));
+                            setPrintDocItems(prev =>
+                              prev.map(row =>
+                                row.ItemID || row.ItemName || (row.Qty !== undefined && row.Qty !== '')
+                                  ? { ...row, Priority: nextPriority }
+                                  : row
+                              )
+                            );
+                          }}
+                          className={`w-full px-1.5 py-0.5 border rounded text-[10px] font-black outline-none cursor-pointer ${
+                            (printDocHeader.Priority || 'Normal') === 'Urgent'
+                              ? 'border-rose-400 bg-rose-50 text-rose-700'
+                              : (printDocHeader.Priority || 'Normal') === 'High'
+                              ? 'border-amber-400 bg-amber-50 text-amber-700'
+                              : 'border-blue-300 bg-yellow-50/50 text-slate-800'
+                          }`}
+                        >
+                          <option value="Normal">Normal</option>
+                          <option value="High">High</option>
+                          <option value="Urgent">Urgent</option>
+                        </select>
+                      ) : (
+                        <div>
+                          <span
+                            className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-black uppercase ${
+                              (printDocHeader.Priority || 'Normal') === 'Urgent'
+                                ? 'bg-rose-100 text-rose-700 border border-rose-300'
+                                : (printDocHeader.Priority || 'Normal') === 'High'
+                                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {printDocHeader.Priority || 'Normal'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
                 <div className="bg-blue-600 text-white text-center font-black py-1.5 uppercase tracking-wider border-b-2 border-blue-900 text-sm flex items-center justify-center">
-                  {isHeaderEditMode ? (
+                  {effectiveEditMode ? (
                     <input
                       type="text"
                       value={printDocHeader.DocTitle || 'MATERIAL REQUEST'}
@@ -1952,30 +2327,79 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                 </div>
 
                 <div className="overflow-x-auto w-full">
-                  <table className="w-full min-w-[550px] border-collapse border-b-2 border-blue-900 text-xs">
+                  <table className="w-full min-w-[600px] border-collapse border-b-2 border-blue-900 text-xs">
                     <thead>
                       <tr className="bg-slate-100 text-[11px] border-b-2 border-blue-900">
-                        <th className="p-2 border-r-2 border-blue-900 w-12">NO</th>
-                        <th className="p-2 border-r-2 border-blue-900 w-16">QTY</th>
-                        <th className="p-2 border-r-2 border-blue-900 w-16">UoM</th>
-                        <th className="p-2 border-r-2 border-blue-900 w-28">MAT. CODE</th>
+                        <th className="p-2 border-r-2 border-blue-900 w-10">NO</th>
+                        <th className="p-2 border-r-2 border-blue-900 w-14">QTY</th>
+                        <th className="p-2 border-r-2 border-blue-900 w-14">UoM</th>
+                        <th className="p-2 border-r-2 border-blue-900 w-24">MAT. CODE</th>
                         <th className="p-2 border-r-2 border-blue-900">DESCRIPTION FULL</th>
-                        <th className="p-2 border-r-2 border-blue-900 w-16">STOCK</th>
-                        <th className="p-2 w-20">REMARK</th>
+                        <th className="p-2 border-r-2 border-blue-900 w-14">STOCK</th>
+                        <th className="p-2 border-r-2 border-blue-900 w-20">PRIORITY</th>
+                        <th className="p-2 w-24">REMARK</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {printDocItems.map((r, idx) => (
-                        <tr key={idx} className="border-b border-blue-900 h-9">
-                          <td className="p-1 border-r border-blue-900 text-center font-bold text-slate-500">{idx + 1}</td>
-                          <td className="p-1 border-r border-blue-900 text-center font-bold">{r.Qty}</td>
-                          <td className="p-1 border-r border-blue-900 text-center font-medium">{r.UoM || ''}</td>
-                          <td className="p-1 border-r border-blue-900 text-center font-medium">{r.ItemID}</td>
-                          <td className="p-1 border-r border-blue-900 font-medium">{r.ItemName}</td>
-                          <td className="p-1 border-r border-blue-900 text-center font-medium">{r.Stock !== undefined ? r.Stock : ''}</td>
-                          <td className="p-1 text-center font-medium">{r.Remark || ''}</td>
-                        </tr>
-                      ))}
+                      {printDocItems.map((r, idx) => {
+                        const hasItemContent = Boolean(
+                          r.ItemID || r.ItemName || (r.Qty !== undefined && r.Qty !== '')
+                        );
+                        const rowPriority = r.Priority || printDocHeader.Priority || 'Normal';
+                        return (
+                          <tr key={idx} className="border-b border-blue-900 h-9">
+                            <td className="p-1 border-r border-blue-900 text-center font-bold text-slate-500">{idx + 1}</td>
+                            <td className="p-1 border-r border-blue-900 text-center font-bold">{r.Qty}</td>
+                            <td className="p-1 border-r border-blue-900 text-center font-medium">{r.UoM || ''}</td>
+                            <td className="p-1 border-r border-blue-900 text-center font-medium">{r.ItemID}</td>
+                            <td className="p-1 border-r border-blue-900 font-medium">{r.ItemName}</td>
+                            <td className="p-1 border-r border-blue-900 text-center font-medium">{r.Stock !== undefined ? r.Stock : ''}</td>
+                            <td className="p-1 border-r border-blue-900 text-center font-bold">
+                              {hasItemContent ? (
+                                effectiveEditMode ? (
+                                  <select
+                                    value={rowPriority}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      setPrintDocItems(prev => {
+                                        const copy = [...prev];
+                                        copy[idx] = { ...copy[idx], Priority: nextVal };
+                                        return copy;
+                                      });
+                                    }}
+                                    className={`w-full text-center text-[10px] font-black rounded px-1 py-0.5 outline-none cursor-pointer ${
+                                      rowPriority === 'Urgent'
+                                        ? 'bg-rose-50 text-rose-700'
+                                        : rowPriority === 'High'
+                                        ? 'bg-amber-50 text-amber-800'
+                                        : 'bg-yellow-50 text-slate-800'
+                                    }`}
+                                  >
+                                    <option value="Normal">Normal</option>
+                                    <option value="High">High</option>
+                                    <option value="Urgent">Urgent</option>
+                                  </select>
+                                ) : (
+                                  <span
+                                    className={`text-[10px] font-black uppercase ${
+                                      rowPriority === 'Urgent'
+                                        ? 'text-rose-700'
+                                        : rowPriority === 'High'
+                                        ? 'text-amber-700'
+                                        : 'text-slate-700'
+                                    }`}
+                                  >
+                                    {rowPriority}
+                                  </span>
+                                )
+                              ) : (
+                                ''
+                              )}
+                            </td>
+                            <td className="p-1 text-center font-medium">{r.Remark || ''}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -2066,13 +2490,33 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
         {/* Footer Actions */}
         <div className="px-4 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5 print:hidden">
           {canEdit ? (
-            <button
-              type="button"
-              onClick={onSaveDocForm}
-              className="px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-bold hover:bg-emerald-700 shadow-md shadow-emerald-600/20 transition flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
-            >
-              <i className="fa-solid fa-floppy-disk text-sm"></i> Save Form Header
-            </button>
+            <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={handleManualSaveAndClose}
+                className="px-5 py-2.5 bg-emerald-600 text-white rounded-xl text-sm font-bold hover:bg-emerald-700 shadow-md shadow-emerald-600/20 transition flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
+              >
+                <i className="fa-solid fa-floppy-disk text-sm"></i> Save & Close
+              </button>
+              <span className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
+                {autoSaveStatus === 'saving' ? (
+                  <>
+                    <i className="fa-solid fa-spinner fa-spin text-amber-500"></i>
+                    <span>Menyimpan otomatis...</span>
+                  </>
+                ) : autoSaveStatus === 'saved' ? (
+                  <>
+                    <i className="fa-solid fa-circle-check text-emerald-600"></i>
+                    <span className="text-emerald-700">Tersimpan otomatis</span>
+                  </>
+                ) : (
+                  <>
+                    <i className="fa-solid fa-cloud-arrow-up text-slate-400"></i>
+                    <span>Auto-save aktif saat edit & tutup</span>
+                  </>
+                )}
+              </span>
+            </div>
           ) : (
             <div className="text-xs font-bold text-slate-500 flex items-center gap-2">
               <i className="fa-solid fa-lock text-slate-400"></i>
@@ -2083,15 +2527,8 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
           <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
             <button
               type="button"
-              onClick={onClose}
-              className="px-5 py-2.5 bg-slate-200 text-slate-700 rounded-xl text-sm font-bold hover:bg-slate-300 transition cursor-pointer flex-1 sm:flex-none text-center"
-            >
-              Close
-            </button>
-            <button
-              type="button"
               onClick={handlePrintDocument}
-              className="px-5 py-2.5 bg-yellow-400 text-slate-900 rounded-xl text-sm font-bold hover:bg-yellow-500 shadow-md shadow-yellow-400/20 transition flex items-center justify-center gap-2 cursor-pointer flex-1 sm:flex-none"
+              className="px-5 py-2.5 bg-yellow-400 text-slate-900 rounded-xl text-sm font-bold hover:bg-yellow-500 shadow-md shadow-yellow-400/20 transition flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
             >
               <i className="fa-solid fa-print text-sm"></i> Print Document
             </button>

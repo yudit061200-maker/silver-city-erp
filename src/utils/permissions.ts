@@ -16,12 +16,45 @@ export const OPERATIONAL_MODULES: EditableModule[] = [
   'PurchaseOrder',
   'MaterialReceive',
   'MaterialIssued',
+  'Suppliers',
+  'ShipDestinations',
 ];
 
 export const ALL_EDITABLE_MODULES: EditableModule[] = EDITABLE_MODULES.map((m) => m.key);
 
-export function isSuperAdmin(username?: string | null): boolean {
+export function isPrimarySuperAdmin(username?: string | null): boolean {
   return String(username || '').trim().toLowerCase() === SUPER_ADMIN_USERNAME;
+}
+
+export function isSuperAdminRecord(
+  userRecord?: RecordRow | null,
+  session?: UserSession | null
+): boolean {
+  const username = String(userRecord?.Username ?? userRecord?.username ?? session?.username ?? '').trim();
+  if (isPrimarySuperAdmin(username)) return true;
+
+  if (userRecord) {
+    if (userRecord.IsSuperAdmin === true || String(userRecord.IsSuperAdmin).trim().toLowerCase() === 'true') {
+      return true;
+    }
+    const rawMode = String(userRecord.AccessMode || '').trim().toLowerCase();
+    if (rawMode === 'super_admin') return true;
+    const recRole = String(userRecord.Role ?? userRecord.role ?? '').trim().toLowerCase();
+    if (recRole === 'super admin' || recRole === 'superadmin') return true;
+  }
+
+  const sessionRole = String(session?.role ?? '').trim().toLowerCase();
+  if (!userRecord && (sessionRole === 'super admin' || sessionRole === 'superadmin')) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isSuperAdmin(username?: string | null, userRecord?: RecordRow | null): boolean {
+  if (isPrimarySuperAdmin(username)) return true;
+  if (userRecord && isSuperAdminRecord(userRecord)) return true;
+  return false;
 }
 
 function normalizeEditableTabs(raw: unknown): EditableModule[] {
@@ -46,14 +79,14 @@ export function resolveUserPermissions(
   userRecord?: RecordRow | null,
   session?: UserSession | null
 ): UserPermissions {
-  const username = String(userRecord?.Username ?? userRecord?.username ?? session?.username ?? '').trim();
-  if (isSuperAdmin(username)) {
+  if (isSuperAdminRecord(userRecord, session)) {
     return {
-      mode: 'full_edit',
+      mode: 'super_admin',
       editableTabs: [...ALL_EDITABLE_MODULES],
     };
   }
 
+  const username = String(userRecord?.Username ?? userRecord?.username ?? session?.username ?? '').trim();
   const rawMode = String(userRecord?.AccessMode || '').trim().toLowerCase();
   if (rawMode === 'view_only') {
     return { mode: 'view_only', editableTabs: [] };
@@ -90,7 +123,7 @@ export function canEditTab(
   username?: string | null
 ): boolean {
   if (tab === 'Dashboard' || tab === 'Inventory') return false;
-  if (isSuperAdmin(username)) return true;
+  if (isPrimarySuperAdmin(username) || permissions.mode === 'super_admin') return true;
 
   if (permissions.mode === 'view_only') return false;
   if (permissions.mode === 'full_edit') return true;
@@ -101,7 +134,7 @@ export function canManageUsers(
   permissions: UserPermissions,
   username?: string | null
 ): boolean {
-  if (isSuperAdmin(username)) return true;
+  if (isPrimarySuperAdmin(username) || permissions.mode === 'super_admin') return true;
   if (permissions.mode === 'full_edit') return true;
   if (permissions.mode === 'custom') {
     return permissions.editableTabs.includes('Users');
@@ -109,11 +142,18 @@ export function canManageUsers(
   return false;
 }
 
+export function canManageSuperAdmin(
+  permissions: UserPermissions,
+  username?: string | null
+): boolean {
+  return isPrimarySuperAdmin(username) || permissions.mode === 'super_admin';
+}
+
 export function isViewOnlyAccount(
   permissions: UserPermissions,
   username?: string | null
 ): boolean {
-  if (isSuperAdmin(username)) return false;
+  if (isPrimarySuperAdmin(username) || permissions.mode === 'super_admin') return false;
   if (permissions.mode === 'view_only') return true;
   if (permissions.mode === 'custom' && permissions.editableTabs.length === 0) return true;
   return false;
@@ -130,10 +170,10 @@ export function getPermissionSummary(
   permissions: UserPermissions,
   username?: string | null
 ): PermissionSummaryBadge {
-  if (isSuperAdmin(username)) {
+  if (isPrimarySuperAdmin(username) || permissions.mode === 'super_admin') {
     return {
-      label: 'Super Admin',
-      detail: 'Akses penuh seluruh modul & izin akun',
+      label: isPrimarySuperAdmin(username) ? 'Super Admin Utama' : 'Super Admin',
+      detail: 'Akses penuh Super Admin seluruh modul & manajemen akun',
       colorClass:
         'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700',
       icon: 'fa-crown',
@@ -175,15 +215,31 @@ export function getPermissionSummary(
 }
 
 export function buildPermissionFields(mode: AccessMode, editableTabs: EditableModule[]) {
+  if (mode === 'super_admin') {
+    return {
+      AccessMode: 'super_admin' as AccessMode,
+      EditableTabs: [...ALL_EDITABLE_MODULES],
+      IsSuperAdmin: true,
+    };
+  }
   if (mode === 'view_only') {
-    return { AccessMode: 'view_only' as AccessMode, EditableTabs: [] as EditableModule[] };
+    return {
+      AccessMode: 'view_only' as AccessMode,
+      EditableTabs: [] as EditableModule[],
+      IsSuperAdmin: false,
+    };
   }
   if (mode === 'full_edit') {
-    return { AccessMode: 'full_edit' as AccessMode, EditableTabs: [...ALL_EDITABLE_MODULES] };
+    return {
+      AccessMode: 'full_edit' as AccessMode,
+      EditableTabs: [...ALL_EDITABLE_MODULES],
+      IsSuperAdmin: false,
+    };
   }
   return {
     AccessMode: 'custom' as AccessMode,
     EditableTabs: Array.from(new Set(editableTabs)),
+    IsSuperAdmin: false,
   };
 }
 
