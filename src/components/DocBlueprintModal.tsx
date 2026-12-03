@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CompanyHeader, DocHeader, RecordRow, TabName } from '../types';
 import { calculateIssuedStockOnHand } from '../utils/stock';
 import { findShipDestinationByName, findSupplierByName } from '../utils/purchaseOrder';
+import { DEFAULT_EXCHANGE_RATE, parseFlexiblePriceInput } from '../utils/currency';
 
 export interface SaveDocFormOptions {
   silent?: boolean;
@@ -297,6 +298,19 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
     return num.toLocaleString('en-US');
   };
 
+  const formatUsdCurrency = (val: any) => {
+    if (val === undefined || val === null || val === '' || val === '-') return '-';
+    const num = Number(String(val).replace(/[^0-9.-]+/g, ''));
+    if (isNaN(num)) return val;
+    if (num === 0) return '-';
+    return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+
+  const poCurrency: 'IDR' | 'USD' = printDocHeader.PriceCurrency === 'USD' ? 'USD' : 'IDR';
+  const isPoUsd = poCurrency === 'USD';
+  const poCurrencyPrefix = isPoUsd ? '$' : 'Rp';
+  const formatPoValue = (val: any) => (isPoUsd ? formatUsdCurrency(val) : formatCurrency(val));
+
   const handlePrintDocument = () => {
     flushAutoSave({ silent: true, closeAfter: false });
     if (isHeaderEditMode) {
@@ -486,18 +500,41 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
     return isNaN(num) ? 0 : num;
   };
 
-  // Compute PO Totals
+  // Compute PO Totals in selected display currency (IDR or USD)
   const calculatePoSubtotal = () => {
     let sum = 0;
     printDocItems.forEach(item => {
-      const qty = Number(item.Qty) || 0;
-      const unitPrice = Number(item.UnitPriceIDR) || 0;
-      const total = (item.TotalPriceIDR !== undefined && item.TotalPriceIDR !== '')
-        ? Number(item.TotalPriceIDR)
-        : qty * unitPrice;
-      if (!isNaN(total)) sum += total;
+      const qty = parseFlexiblePriceInput(item.Qty) ?? 0;
+      if (isPoUsd) {
+        const parsedUnitUsd = parseFlexiblePriceInput(item.UnitPriceUSD);
+        const parsedUnitIdr = parseFlexiblePriceInput(item.UnitPriceIDR);
+        const hasExplicitUnitUsd = item.UnitPriceUSD !== undefined;
+        const unitPrice =
+          parsedUnitUsd !== null
+            ? parsedUnitUsd
+            : !hasExplicitUnitUsd && parsedUnitIdr !== null && parsedUnitIdr > 0
+            ? parsedUnitIdr / DEFAULT_EXCHANGE_RATE
+            : 0;
+        const parsedTotalUsd = parseFlexiblePriceInput(item.TotalPriceUSD);
+        const parsedTotalIdr = parseFlexiblePriceInput(item.TotalPriceIDR);
+        const hasExplicitTotalUsd = item.TotalPriceUSD !== undefined;
+        const total =
+          parsedTotalUsd !== null
+            ? parsedTotalUsd
+            : unitPrice > 0
+            ? qty * unitPrice
+            : !hasExplicitTotalUsd && parsedTotalIdr !== null && parsedTotalIdr > 0
+            ? parsedTotalIdr / DEFAULT_EXCHANGE_RATE
+            : 0;
+        if (Number.isFinite(total)) sum += total;
+      } else {
+        const unitPrice = parseFlexiblePriceInput(item.UnitPriceIDR) ?? 0;
+        const parsedTotalIdr = parseFlexiblePriceInput(item.TotalPriceIDR);
+        const total = parsedTotalIdr !== null ? parsedTotalIdr : qty * unitPrice;
+        if (Number.isFinite(total)) sum += total;
+      }
     });
-    return sum;
+    return isPoUsd ? parseFloat(sum.toFixed(2)) : Math.round(sum);
   };
 
   const calculateReceiveTotals = () => {
@@ -552,7 +589,83 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
             </div>
           </div>
           
-          <div className="flex items-center justify-between w-full sm:w-auto space-x-2">
+          <div className="flex flex-wrap items-center justify-between w-full sm:w-auto gap-2">
+            {isPurchaseOrder && (
+              <div
+                className="flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-xl p-1 print:hidden"
+                title="Pilih mata uang harga yang ditampilkan pada form Purchase Order (tidak tampil saat cetak)"
+              >
+                <span className="text-[11px] font-bold text-slate-300 px-1.5">Price:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintDocItems(prev =>
+                      prev.map(row => {
+                        const qty = parseFlexiblePriceInput(row.Qty) ?? 0;
+                        const uIdr = parseFlexiblePriceInput(row.UnitPriceIDR);
+                        const uUsd = parseFlexiblePriceInput(row.UnitPriceUSD);
+                        const tIdr = parseFlexiblePriceInput(row.TotalPriceIDR);
+                        const tUsd = parseFlexiblePriceInput(row.TotalPriceUSD);
+                        if ((uIdr === null || uIdr === 0) && uUsd !== null && uUsd > 0) {
+                          const convUnit = Math.round(uUsd * DEFAULT_EXCHANGE_RATE);
+                          const convTotal =
+                            tUsd !== null && tUsd > 0
+                              ? Math.round(tUsd * DEFAULT_EXCHANGE_RATE)
+                              : Math.round(qty * convUnit);
+                          return { ...row, UnitPriceIDR: convUnit, TotalPriceIDR: convTotal };
+                        }
+                        if ((tIdr === null || tIdr === 0) && tUsd !== null && tUsd > 0) {
+                          return { ...row, TotalPriceIDR: Math.round(tUsd * DEFAULT_EXCHANGE_RATE) };
+                        }
+                        return row;
+                      })
+                    );
+                    setPrintDocHeader(prev => ({ ...prev, PriceCurrency: 'IDR' }));
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                    !isPoUsd
+                      ? 'bg-yellow-400 text-slate-900 shadow-xs'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  IDR (Rp)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintDocItems(prev =>
+                      prev.map(row => {
+                        const qty = parseFlexiblePriceInput(row.Qty) ?? 0;
+                        const uIdr = parseFlexiblePriceInput(row.UnitPriceIDR);
+                        const uUsd = parseFlexiblePriceInput(row.UnitPriceUSD);
+                        const tIdr = parseFlexiblePriceInput(row.TotalPriceIDR);
+                        const tUsd = parseFlexiblePriceInput(row.TotalPriceUSD);
+                        if ((uUsd === null || uUsd === 0) && uIdr !== null && uIdr > 0) {
+                          const convUnit = parseFloat((uIdr / DEFAULT_EXCHANGE_RATE).toFixed(2));
+                          const convTotal =
+                            tIdr !== null && tIdr > 0
+                              ? parseFloat((tIdr / DEFAULT_EXCHANGE_RATE).toFixed(2))
+                              : parseFloat((qty * convUnit).toFixed(2));
+                          return { ...row, UnitPriceUSD: convUnit, TotalPriceUSD: convTotal };
+                        }
+                        if ((tUsd === null || tUsd === 0) && tIdr !== null && tIdr > 0) {
+                          return { ...row, TotalPriceUSD: parseFloat((tIdr / DEFAULT_EXCHANGE_RATE).toFixed(2)) };
+                        }
+                        return row;
+                      })
+                    );
+                    setPrintDocHeader(prev => ({ ...prev, PriceCurrency: 'USD' }));
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                    isPoUsd
+                      ? 'bg-yellow-400 text-slate-900 shadow-xs'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  USD ($)
+                </button>
+              </div>
+            )}
             {canEdit ? (
               <button
                 type="button"
@@ -1003,15 +1116,43 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                       <th className="p-1.5 border-r border-white">DESCRIPTION</th>
                       <th className="p-1.5 border-r border-white w-14">QTY</th>
                       <th className="p-1.5 border-r border-white w-14">UOM</th>
-                      <th className="p-1.5 border-r border-white w-32">Price (Each/IDR)</th>
-                      <th className="p-1.5 w-36">TOTAL PRICE (IDR)</th>
+                      <th className="p-1.5 border-r border-white w-32">
+                        {isPoUsd ? 'Price (Each/USD)' : 'Price (Each/IDR)'}
+                      </th>
+                      <th className="p-1.5 w-36">
+                        {isPoUsd ? 'TOTAL PRICE (USD)' : 'TOTAL PRICE (IDR)'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="text-[11px] font-medium text-black divide-y divide-black">
                     {printDocItems.map((item, idx) => {
                       const qty = item.Qty;
-                      const unitPrice = item.UnitPriceIDR;
-                      const totalPrice = item.TotalPriceIDR || (Number(qty) * Number(unitPrice)) || '';
+                      const numQty = parseFlexiblePriceInput(qty) ?? 0;
+                      const editUnitPriceValue = isPoUsd
+                        ? (item.UnitPriceUSD !== undefined && item.UnitPriceUSD !== null ? item.UnitPriceUSD : '')
+                        : (item.UnitPriceIDR !== undefined && item.UnitPriceIDR !== null ? item.UnitPriceIDR : '');
+                      const editTotalPriceValue = isPoUsd
+                        ? (item.TotalPriceUSD !== undefined && item.TotalPriceUSD !== null ? item.TotalPriceUSD : '')
+                        : (item.TotalPriceIDR !== undefined && item.TotalPriceIDR !== null ? item.TotalPriceIDR : '');
+
+                      const parsedDisplayUnit = parseFlexiblePriceInput(editUnitPriceValue);
+                      const fallbackDisplayUnit =
+                        parsedDisplayUnit !== null
+                          ? parsedDisplayUnit
+                          : isPoUsd
+                          ? (item.UnitPriceUSD === undefined && (parseFlexiblePriceInput(item.UnitPriceIDR) ?? 0) > 0
+                              ? parseFloat(((parseFlexiblePriceInput(item.UnitPriceIDR) ?? 0) / DEFAULT_EXCHANGE_RATE).toFixed(2))
+                              : 0)
+                          : 0;
+                      const parsedDisplayTotal = parseFlexiblePriceInput(editTotalPriceValue);
+                      const fallbackDisplayTotal =
+                        parsedDisplayTotal !== null
+                          ? parsedDisplayTotal
+                          : fallbackDisplayUnit > 0
+                          ? (isPoUsd
+                              ? parseFloat((numQty * fallbackDisplayUnit).toFixed(2))
+                              : Math.round(numQty * fallbackDisplayUnit))
+                          : 0;
 
                       return (
                         <tr key={idx} className="h-8">
@@ -1022,7 +1163,7 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
 
                           {/* DESCRIPTION */}
                           <td className="p-1 border-r border-black pl-2 whitespace-pre-wrap break-words">
-                            {isHeaderEditMode ? (
+                            {effectiveEditMode ? (
                               <textarea
                                 rows={1}
                                 value={item.ItemName || ''}
@@ -1043,7 +1184,7 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
 
                           {/* QTY */}
                           <td className="p-1 border-r border-black text-center font-bold">
-                            {isHeaderEditMode ? (
+                            {effectiveEditMode ? (
                               <input
                                 type="text"
                                 value={qty !== undefined ? qty : ''}
@@ -1051,10 +1192,32 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                                   const val = e.target.value;
                                   setPrintDocItems(prev => {
                                     const copy = [...prev];
-                                    const nextQty = Number(String(val).replace(/[^0-9.-]+/g, ''));
-                                    const curUnit = Number(String(copy[idx]?.UnitPriceIDR ?? '').replace(/[^0-9.-]+/g, ''));
-                                    const nextTotal = !isNaN(nextQty) && !isNaN(curUnit) && curUnit > 0 ? Math.round(nextQty * curUnit) : copy[idx]?.TotalPriceIDR;
-                                    copy[idx] = { ...copy[idx], Qty: val, TotalPriceIDR: nextTotal };
+                                    const nextQty = parseFlexiblePriceInput(val);
+                                    const curUnitIdr = parseFlexiblePriceInput(copy[idx]?.UnitPriceIDR);
+                                    const curUnitUsd = parseFlexiblePriceInput(copy[idx]?.UnitPriceUSD);
+                                    if (val.trim() === '') {
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        Qty: '',
+                                        TotalPriceIDR: '',
+                                        TotalPriceUSD: '',
+                                      };
+                                    } else {
+                                      const nextTotalIdr =
+                                        nextQty !== null && curUnitIdr !== null
+                                          ? Math.round(nextQty * curUnitIdr)
+                                          : copy[idx]?.TotalPriceIDR;
+                                      const nextTotalUsd =
+                                        nextQty !== null && curUnitUsd !== null
+                                          ? parseFloat((nextQty * curUnitUsd).toFixed(2))
+                                          : copy[idx]?.TotalPriceUSD;
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        Qty: val,
+                                        TotalPriceIDR: nextTotalIdr,
+                                        TotalPriceUSD: nextTotalUsd,
+                                      };
+                                    }
                                     return copy;
                                   });
                                 }}
@@ -1067,7 +1230,7 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
 
                           {/* UOM */}
                           <td className="p-1 border-r border-black text-center">
-                            {isHeaderEditMode ? (
+                            {effectiveEditMode ? (
                               <input
                                 type="text"
                                 value={item.UoM || ''}
@@ -1086,48 +1249,114 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                             )}
                           </td>
 
-                          {/* PRICE (EACH/IDR) */}
+                          {/* PRICE (EACH/IDR or USD) */}
                           <td className="p-1 border-r border-black text-right pr-2">
-                            {isHeaderEditMode ? (
+                            {effectiveEditMode ? (
                               <input
                                 type="text"
-                                value={unitPrice !== undefined ? unitPrice : ''}
+                                inputMode="decimal"
+                                value={editUnitPriceValue}
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setPrintDocItems(prev => {
                                     const copy = [...prev];
-                                    const curQty = Number(String(copy[idx]?.Qty ?? '').replace(/[^0-9.-]+/g, ''));
-                                    const nextUnit = Number(String(val).replace(/[^0-9.-]+/g, ''));
-                                    const nextTotal = !isNaN(curQty) && !isNaN(nextUnit) ? Math.round(curQty * nextUnit) : copy[idx]?.TotalPriceIDR;
-                                    copy[idx] = { ...copy[idx], UnitPriceIDR: val, TotalPriceIDR: nextTotal };
+                                    if (val.trim() === '') {
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        UnitPriceUSD: '',
+                                        UnitPriceIDR: '',
+                                        TotalPriceUSD: '',
+                                        TotalPriceIDR: '',
+                                      };
+                                      return copy;
+                                    }
+                                    const curQty = parseFlexiblePriceInput(copy[idx]?.Qty) ?? 0;
+                                    const nextUnit = parseFlexiblePriceInput(val);
+                                    if (isPoUsd) {
+                                      if (nextUnit === null) {
+                                        copy[idx] = { ...copy[idx], UnitPriceUSD: val };
+                                      } else {
+                                        const nextTotalUsd = parseFloat((curQty * nextUnit).toFixed(2));
+                                        const convertedIdr = Math.round(nextUnit * DEFAULT_EXCHANGE_RATE);
+                                        const convertedTotalIdr = Math.round(curQty * nextUnit * DEFAULT_EXCHANGE_RATE);
+                                        copy[idx] = {
+                                          ...copy[idx],
+                                          UnitPriceUSD: val,
+                                          TotalPriceUSD: nextTotalUsd,
+                                          UnitPriceIDR: convertedIdr,
+                                          TotalPriceIDR: convertedTotalIdr,
+                                        };
+                                      }
+                                    } else {
+                                      if (nextUnit === null) {
+                                        copy[idx] = { ...copy[idx], UnitPriceIDR: val };
+                                      } else {
+                                        const nextTotalIdr = Math.round(curQty * nextUnit);
+                                        const convertedUsd = parseFloat((nextUnit / DEFAULT_EXCHANGE_RATE).toFixed(2));
+                                        const convertedTotalUsd = parseFloat(((curQty * nextUnit) / DEFAULT_EXCHANGE_RATE).toFixed(2));
+                                        copy[idx] = {
+                                          ...copy[idx],
+                                          UnitPriceIDR: val,
+                                          TotalPriceIDR: nextTotalIdr,
+                                          UnitPriceUSD: convertedUsd,
+                                          TotalPriceUSD: convertedTotalUsd,
+                                        };
+                                      }
+                                    }
                                     return copy;
                                   });
                                 }}
                                 className="w-full text-right bg-yellow-50 outline-none"
                               />
                             ) : (
-                              unitPrice ? `Rp  ${formatCurrency(unitPrice)}` : ''
+                              fallbackDisplayUnit !== 0
+                                ? `${poCurrencyPrefix}  ${formatPoValue(fallbackDisplayUnit)}`
+                                : ''
                             )}
                           </td>
 
-                          {/* TOTAL PRICE (IDR) */}
+                          {/* TOTAL PRICE (IDR or USD) */}
                           <td className="p-1 text-right pr-2 font-semibold">
-                            {isHeaderEditMode ? (
+                            {effectiveEditMode ? (
                               <input
                                 type="text"
-                                value={totalPrice !== undefined ? totalPrice : ''}
+                                inputMode="decimal"
+                                value={editTotalPriceValue}
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setPrintDocItems(prev => {
                                     const copy = [...prev];
-                                    copy[idx] = { ...copy[idx], TotalPriceIDR: val };
+                                    if (val.trim() === '') {
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        TotalPriceUSD: '',
+                                        TotalPriceIDR: '',
+                                      };
+                                      return copy;
+                                    }
+                                    const nextTotal = parseFlexiblePriceInput(val);
+                                    if (isPoUsd) {
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        TotalPriceUSD: val,
+                                        ...(nextTotal !== null ? { TotalPriceIDR: Math.round(nextTotal * DEFAULT_EXCHANGE_RATE) } : {}),
+                                      };
+                                    } else {
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        TotalPriceIDR: val,
+                                        ...(nextTotal !== null ? { TotalPriceUSD: parseFloat((nextTotal / DEFAULT_EXCHANGE_RATE).toFixed(2)) } : {}),
+                                      };
+                                    }
                                     return copy;
                                   });
                                 }}
                                 className="w-full text-right bg-yellow-50 outline-none font-semibold"
                               />
                             ) : (
-                              totalPrice ? `Rp  ${formatCurrency(totalPrice)}` : ''
+                              fallbackDisplayTotal !== 0
+                                ? `${poCurrencyPrefix}  ${formatPoValue(fallbackDisplayTotal)}`
+                                : ''
                             )}
                           </td>
                         </tr>
@@ -1141,14 +1370,14 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                   <div className="w-64 border border-black text-[11px] font-bold divide-y divide-black text-black">
                     <div className="flex justify-between p-1 px-2">
                       <span>SUBTOTAL</span>
-                      <span>Rp {formatCurrency(poSubtotal)}</span>
+                      <span>{poCurrencyPrefix} {formatPoValue(poSubtotal)}</span>
                     </div>
 
                     <div className="flex justify-between items-center p-1 px-2">
                       <span>DISCOUNT</span>
-                      {isHeaderEditMode ? (
+                      {effectiveEditMode ? (
                         <div className="flex items-center gap-1 justify-end">
-                          <span className="text-[10px]">Rp</span>
+                          <span className="text-[10px]">{poCurrencyPrefix}</span>
                           <input
                             type="text"
                             value={printDocHeader.Discount !== undefined ? printDocHeader.Discount : ''}
@@ -1158,15 +1387,15 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                           />
                         </div>
                       ) : (
-                        <span>Rp {formatCurrency(poDiscount)}</span>
+                        <span>{poCurrencyPrefix} {formatPoValue(poDiscount)}</span>
                       )}
                     </div>
 
                     <div className="flex justify-between items-center p-1 px-2">
                       <span>VAT</span>
-                      {isHeaderEditMode ? (
+                      {effectiveEditMode ? (
                         <div className="flex items-center gap-1 justify-end">
-                          <span className="text-[10px]">Rp</span>
+                          <span className="text-[10px]">{poCurrencyPrefix}</span>
                           <input
                             type="text"
                             value={printDocHeader.Vat !== undefined ? printDocHeader.Vat : ''}
@@ -1176,13 +1405,13 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                           />
                         </div>
                       ) : (
-                        <span>Rp {formatCurrency(poVat)}</span>
+                        <span>{poCurrencyPrefix} {formatPoValue(poVat)}</span>
                       )}
                     </div>
 
                     <div className="flex justify-between p-1.5 px-2 bg-black text-white font-black text-xs">
                       <span>GRAND TOTAL</span>
-                      <span>Rp {formatCurrency(poGrandTotal)}</span>
+                      <span>{poCurrencyPrefix} {formatPoValue(poGrandTotal)}</span>
                     </div>
                   </div>
                 </div>

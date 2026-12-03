@@ -1,5 +1,5 @@
 import { DocHeader, RecordRow } from '../types';
-import { parseNumberValue } from './currency';
+import { DEFAULT_EXCHANGE_RATE, parseNumberValue } from './currency';
 
 export const PO_PAYMENT_STATUSES = [
   'No Payment Yet',
@@ -101,8 +101,17 @@ export const calculatePoFormTotals = (
     }
   });
 
-  const discount = parseAmountOrPercent(docHeader?.Discount, subtotal);
-  const vat = parseAmountOrPercent(docHeader?.Vat, subtotal - discount);
+  const isUsdFixed = docHeader?.PriceCurrency === 'USD';
+  const parseHeaderAdjustment = (val: unknown, baseAmount: number): number => {
+    const strVal = String(val ?? '').trim();
+    if (!strVal) return 0;
+    if (strVal.endsWith('%')) return parseAmountOrPercent(val, baseAmount);
+    const amount = parseAmountOrPercent(val, baseAmount);
+    return isUsdFixed ? amount * DEFAULT_EXCHANGE_RATE : amount;
+  };
+
+  const discount = parseHeaderAdjustment(docHeader?.Discount, subtotal);
+  const vat = parseHeaderAdjustment(docHeader?.Vat, subtotal - discount);
   const grandTotal = Math.round(subtotal - discount + vat);
 
   return { subtotal, discount, vat, grandTotal };

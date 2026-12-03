@@ -1,7 +1,71 @@
 import { RecordRow } from '../types';
-import { parseNumberValue } from './currency';
+import { DEFAULT_EXCHANGE_RATE, parseNumberValue } from './currency';
 
 export const LATEST_DATA_VERSION = 'v2026_11_20_simple_ids_dynamic_stock';
+
+export function repairCorruptedPoUsdPrices(pos: RecordRow[]): {
+  pos: RecordRow[];
+  changed: boolean;
+} {
+  if (!Array.isArray(pos) || pos.length === 0) {
+    return { pos, changed: false };
+  }
+
+  const firstRowByPoid = new Map<string, RecordRow>();
+  pos.forEach((row) => {
+    const key = String(row?.POID || '').trim().toLowerCase();
+    if (key && !firstRowByPoid.has(key)) {
+      firstRowByPoid.set(key, row);
+    }
+  });
+
+  let changed = false;
+  const repaired = pos.map((row) => {
+    if (!row || typeof row !== 'object') return row;
+    const unitIdr = parseNumberValue(row.UnitPriceIDR);
+    const unitUsd = parseNumberValue(row.UnitPriceUSD);
+    if (unitIdr <= 0 || unitUsd <= 0) return row;
+
+    const qty = parseNumberValue(row.Qty) || 1;
+    const totalIdr = parseNumberValue(row.TotalPriceIDR);
+    const totalUsd = parseNumberValue(row.TotalPriceUSD);
+
+    const expectedUsdFromIdr = parseFloat((unitIdr / DEFAULT_EXCHANGE_RATE).toFixed(2));
+    const idrDiffRatio = Math.abs(unitUsd * DEFAULT_EXCHANGE_RATE - unitIdr) / unitIdr;
+    if (idrDiffRatio <= 0.15) return row;
+
+    const idrIsConsistent =
+      totalIdr === 0 || Math.abs(totalIdr - qty * unitIdr) <= Math.max(100, unitIdr * 0.02);
+    if (!idrIsConsistent) return row;
+
+    const key = String(row.POID || '').trim().toLowerCase();
+    const firstRow = key ? firstRowByPoid.get(key) : undefined;
+    const firstUnitUsd = firstRow ? parseNumberValue(firstRow.UnitPriceUSD) : 0;
+    const firstTotalUsd = firstRow ? parseNumberValue(firstRow.TotalPriceUSD) : 0;
+    const firstUnitIdr = firstRow ? parseNumberValue(firstRow.UnitPriceIDR) : 0;
+
+    const totalUsdUnmultiplied = qty > 1 && Math.abs(totalUsd - unitUsd) < 0.01;
+    const clonedFromFirstRow =
+      Boolean(firstRow) &&
+      firstRow !== row &&
+      firstUnitUsd > 0 &&
+      Math.abs(unitUsd - firstUnitUsd) < 0.01 &&
+      Math.abs(totalUsd - firstTotalUsd) < 0.01 &&
+      Math.abs(unitIdr - firstUnitIdr) > 1;
+
+    if (!totalUsdUnmultiplied && !clonedFromFirstRow) return row;
+
+    changed = true;
+    const effectiveTotalIdr = totalIdr > 0 ? totalIdr : Math.round(qty * unitIdr);
+    return {
+      ...row,
+      UnitPriceUSD: expectedUsdFromIdr,
+      TotalPriceUSD: parseFloat((effectiveTotalIdr / DEFAULT_EXCHANGE_RATE).toFixed(2)),
+    };
+  });
+
+  return { pos: changed ? repaired : pos, changed };
+}
 
 export function simplifyDocId(
   rawId: unknown,
@@ -37,7 +101,8 @@ export function migrateStoreData<T extends Record<string, any>>(store: T): T {
 
   const items: RecordRow[] = Array.isArray(store.items) ? store.items : [];
   const requests: RecordRow[] = Array.isArray(store.requests) ? store.requests : [];
-  const pos: RecordRow[] = Array.isArray(store.pos) ? store.pos : [];
+  const rawPos: RecordRow[] = Array.isArray(store.pos) ? store.pos : [];
+  const { pos, changed: repairedPoPrices } = repairCorruptedPoUsdPrices(rawPos);
   const receives: RecordRow[] = Array.isArray(store.receives) ? store.receives : [];
   const issued: RecordRow[] = Array.isArray(store.issued) ? store.issued : [];
 
@@ -60,7 +125,7 @@ export function migrateStoreData<T extends Record<string, any>>(store: T): T {
     !hasLongIds &&
     store.dataVersion === LATEST_DATA_VERSION
   ) {
-    return store;
+    return repairedPoPrices ? { ...store, pos } : store;
   }
 
   let nextItems = items;

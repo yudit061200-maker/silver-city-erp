@@ -22,7 +22,7 @@ import {
 
 import { LoginModal } from './components/LoginModal';
 import { processFileUpload } from './utils/fileUpload';
-import { processPriceUpdates, parseNumberValue, DEFAULT_EXCHANGE_RATE, convertIdrToAud, formatAud } from './utils/currency';
+import { processPriceUpdates, parseNumberValue, parseFlexiblePriceInput, DEFAULT_EXCHANGE_RATE, convertIdrToAud, formatAud } from './utils/currency';
 import { matchesSearchQuery } from './utils/search';
 import { calculateIssuedStockOnHand } from './utils/stock';
 import {
@@ -72,7 +72,7 @@ import {
   isViewOnlyAccount,
   resolveUserPermissions
 } from './utils/permissions';
-import { migrateStoreData, LATEST_DATA_VERSION } from './utils/migrateStore';
+import { migrateStoreData, repairCorruptedPoUsdPrices, LATEST_DATA_VERSION } from './utils/migrateStore';
 import { db, doc, getDocFromServer, onSnapshot } from './lib/firebase';
 import {
   saveChunkedFirestore,
@@ -2340,6 +2340,17 @@ export default function App() {
     const currentData = [...getLatestArrayForTab(activeTab)];
     const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0] || 'ID';
     const recordToSave = { ...editingRecord };
+    (['UnitPriceUSD', 'UnitPriceIDR', 'TotalPriceUSD', 'TotalPriceIDR'] as const).forEach((priceKey) => {
+      if (priceKey in recordToSave) {
+        const parsed = parseFlexiblePriceInput(recordToSave[priceKey]);
+        recordToSave[priceKey] =
+          parsed === null
+            ? 0
+            : priceKey.endsWith('USD')
+            ? parseFloat(parsed.toFixed(2))
+            : Math.round(parsed);
+      }
+    });
     if (activeTab === 'ItemList' || activeTab === 'Inventory') {
       if (recordToSave.LastStock !== undefined && recordToSave.LastStock !== '') {
         recordToSave.LastStock = parseNumberValue(recordToSave.LastStock);
@@ -3058,6 +3069,7 @@ export default function App() {
           ? 'General Manager'
           : (existingHeader.ApprovedBy || (activeTab === 'MaterialReceive' ? '' : 'General Manager')),
         Quotation: existingHeader.Quotation === 'Penawaran Harga' ? '' : (existingHeader.Quotation || ''),
+        PriceCurrency: existingHeader.PriceCurrency === 'USD' ? 'USD' : 'IDR',
         Priority: existingHeader.Priority || main.Priority || 'Normal',
         NeededFor: existingHeader.NeededFor || main.NeededFor || '',
         UpdatedBy: existingHeader.UpdatedBy || latestMatchedEdit?.updatedBy || main.UpdatedBy || '',
@@ -3091,6 +3103,7 @@ export default function App() {
         ApprovedBy: activeTab === 'MaterialReceive' ? '' : (main.ApprovedBy || 'General Manager'),
         // Purchase Order defaults matching standard document (Quotation empty for manual input)
         Quotation: main.Quotation === 'Penawaran Harga' ? '' : (main.Quotation || ''),
+        PriceCurrency: 'IDR',
         VendorName: main.VendorName || main.Supplier || '',
         VendorAddress: main.VendorAddress || matchedSup?.Address || '',
         VendorCity: main.VendorCity || matchedSup?.City || '',
@@ -3112,21 +3125,45 @@ export default function App() {
 
       setPrintDocHeader(initialHeader);
 
-      const docRows: RecordRow[] = matched.map(r => {
+      const effectiveMatchedRows =
+        activeTab === 'PurchaseOrder'
+          ? repairCorruptedPoUsdPrices(matched).pos
+          : matched;
+
+      const docRows: RecordRow[] = effectiveMatchedRows.map(r => {
         const itemCode = r.ItemID || targetId;
         const matchedItem = items.find(i => String(i.ItemID || '').trim().toLowerCase() === String(itemCode || '').trim().toLowerCase());
         const uom = r.UoM || (matchedItem ? matchedItem.UoM : 'ea');
         const qty = (r.Qty !== undefined && r.Qty !== '') ? r.Qty : 1;
-        const unitPrice = r.UnitPriceIDR || (matchedItem ? matchedItem.UnitPriceIDR : 0);
-        const totalPrice = r.TotalPriceIDR || (Number(qty) * Number(unitPrice)) || 0;
+        const numQty = parseNumberValue(qty);
+
+        const hasOwnIdr = r.UnitPriceIDR !== undefined && r.UnitPriceIDR !== null && String(r.UnitPriceIDR).trim() !== '';
+        const hasOwnUsd = r.UnitPriceUSD !== undefined && r.UnitPriceUSD !== null && String(r.UnitPriceUSD).trim() !== '';
+        const hasAnyOwnPriceField = r.UnitPriceIDR !== undefined || r.UnitPriceUSD !== undefined;
+
+        const rawUnitIDR = hasOwnIdr
+          ? parseNumberValue(r.UnitPriceIDR)
+          : (!hasAnyOwnPriceField && matchedItem ? parseNumberValue(matchedItem.UnitPriceIDR) : 0);
+        const rawUnitUSD = hasOwnUsd
+          ? parseNumberValue(r.UnitPriceUSD)
+          : (!hasAnyOwnPriceField && matchedItem ? parseNumberValue(matchedItem.UnitPriceUSD) : 0);
+
+        const unitPriceIDR = rawUnitIDR > 0 ? rawUnitIDR : (rawUnitUSD > 0 ? Math.round(rawUnitUSD * DEFAULT_EXCHANGE_RATE) : 0);
+        const unitPriceUSD = rawUnitUSD > 0 ? rawUnitUSD : (unitPriceIDR > 0 ? parseFloat((unitPriceIDR / DEFAULT_EXCHANGE_RATE).toFixed(2)) : 0);
+        const explicitTotalIDR = r.TotalPriceIDR !== undefined && r.TotalPriceIDR !== '' ? parseNumberValue(r.TotalPriceIDR) : 0;
+        const explicitTotalUSD = r.TotalPriceUSD !== undefined && r.TotalPriceUSD !== '' ? parseNumberValue(r.TotalPriceUSD) : 0;
+        const totalPriceIDR = explicitTotalIDR > 0 ? explicitTotalIDR : Math.round(numQty * unitPriceIDR);
+        const totalPriceUSD = explicitTotalUSD > 0 ? explicitTotalUSD : parseFloat((numQty * unitPriceUSD).toFixed(2));
 
         return {
           Qty: qty,
           ItemID: itemCode,
           ItemName: r.ItemName || (matchedItem ? matchedItem.ItemName : r.Remark || 'Material Equipment'),
           UoM: uom,
-          UnitPriceIDR: unitPrice,
-          TotalPriceIDR: totalPrice,
+          UnitPriceIDR: unitPriceIDR,
+          TotalPriceIDR: totalPriceIDR,
+          UnitPriceUSD: unitPriceUSD,
+          TotalPriceUSD: totalPriceUSD,
           Stock: r.Stock !== undefined ? parseNumberValue(r.Stock) : (r.CurrentStock !== undefined ? parseNumberValue(r.CurrentStock) : ''),
           Department: r.Department || main.Department || '',
           Date: r.Date || initialHeader.Date || '',
@@ -3165,7 +3202,7 @@ export default function App() {
 
       if (activeTab !== 'MaterialIssued') {
         for (let i = matched.length; i < 8; i++) {
-          docRows.push({ Qty: '', ItemID: '', ItemName: '', UoM: '', UnitPriceIDR: '', TotalPriceIDR: '', Stock: '' });
+          docRows.push({ Qty: '', ItemID: '', ItemName: '', UoM: '', UnitPriceIDR: '', TotalPriceIDR: '', UnitPriceUSD: '', TotalPriceUSD: '', Stock: '' });
         }
       }
       setPrintDocItems(docRows);
@@ -3248,21 +3285,86 @@ export default function App() {
 
     if (validDocItems.length > 0 && primaryKey) {
       const existingIdx = currentData.findIndex(r => String(r[primaryKey]) === String(activeDocId));
+      const matchedDocRows = currentData.filter(r => String(r[primaryKey]) === String(activeDocId));
       const otherRecords = currentData.filter(r => String(r[primaryKey]) !== String(activeDocId));
-      const firstMatched = existingIdx >= 0 ? currentData[existingIdx] : undefined;
+      const firstMatched = matchedDocRows[0];
 
-      const updatedDocRecords: RecordRow[] = validDocItems.map(item => ({
-        ...(firstMatched || {}),
-        ...item,
-        [primaryKey]: effectiveDocId,
-        Date: sourceHeader.Date || firstMatched?.Date || new Date().toISOString().split('T')[0],
-        Department: item.Department || sourceHeader.Department || firstMatched?.Department || 'Mechanic',
-        WellLoc: sourceHeader.WellLoc || firstMatched?.WellLoc || '',
-        RigName: sourceHeader.RigName || firstMatched?.RigName || '',
-        Priority: item.Priority || sourceHeader.Priority || firstMatched?.Priority || 'Normal',
-        Remark: item.Remark || sourceHeader.Remark || firstMatched?.Remark || '',
-        ...stamp
-      }));
+      // Only carry forward document-level metadata from firstMatched — NEVER item-specific fields
+      // like UnitPriceUSD, UnitPriceIDR, TotalPriceUSD, TotalPriceIDR, Qty, ItemID, ItemName, UoM, Stock.
+      const docLevelDefaults: RecordRow = firstMatched
+        ? {
+            ...(firstMatched.Supplier !== undefined ? { Supplier: firstMatched.Supplier } : {}),
+            ...(firstMatched.PlaceOfDelivery !== undefined ? { PlaceOfDelivery: firstMatched.PlaceOfDelivery } : {}),
+            ...(firstMatched.Status !== undefined ? { Status: firstMatched.Status } : {}),
+            ...(firstMatched.Payment !== undefined ? { Payment: firstMatched.Payment } : {}),
+            ...(firstMatched.RequestID !== undefined ? { RequestID: firstMatched.RequestID } : {}),
+            ...(firstMatched.MrqRef !== undefined ? { MrqRef: firstMatched.MrqRef } : {}),
+            ...(firstMatched.PoNo !== undefined ? { PoNo: firstMatched.PoNo } : {}),
+          }
+        : {};
+
+      const isPoUsdForm = activeTab === 'PurchaseOrder' && stampedHeader.PriceCurrency === 'USD';
+
+      const updatedDocRecords: RecordRow[] = validDocItems.map((item, idx) => {
+        const ownPriorRow = matchedDocRows[idx];
+        const baseRec: RecordRow = {
+          ...docLevelDefaults,
+          ...(ownPriorRow
+            ? {
+                Attachment: ownPriorRow.Attachment,
+                AttachmentName: ownPriorRow.AttachmentName,
+              }
+            : {}),
+          ...item,
+          [primaryKey]: effectiveDocId,
+          Date: sourceHeader.Date || ownPriorRow?.Date || firstMatched?.Date || new Date().toISOString().split('T')[0],
+          Department: item.Department || sourceHeader.Department || ownPriorRow?.Department || firstMatched?.Department || 'Mechanic',
+          WellLoc: sourceHeader.WellLoc || ownPriorRow?.WellLoc || firstMatched?.WellLoc || '',
+          RigName: sourceHeader.RigName || ownPriorRow?.RigName || firstMatched?.RigName || '',
+          Priority: item.Priority || sourceHeader.Priority || ownPriorRow?.Priority || firstMatched?.Priority || 'Normal',
+          Remark: item.Remark || sourceHeader.Remark || ownPriorRow?.Remark || firstMatched?.Remark || '',
+          ...stamp
+        };
+
+        if (activeTab === 'PurchaseOrder') {
+          const parsedQty = parseFlexiblePriceInput(item.Qty);
+          const numQty = parsedQty ?? 0;
+          const parsedUnitUsd = parseFlexiblePriceInput(item.UnitPriceUSD);
+          const parsedUnitIdr = parseFlexiblePriceInput(item.UnitPriceIDR);
+          const parsedTotalUsd = parseFlexiblePriceInput(item.TotalPriceUSD);
+          const parsedTotalIdr = parseFlexiblePriceInput(item.TotalPriceIDR);
+
+          if (isPoUsdForm) {
+            const finalUnitUsd = parsedUnitUsd !== null ? parseFloat(parsedUnitUsd.toFixed(2)) : 0;
+            const finalUnitIdr = Math.round(finalUnitUsd * DEFAULT_EXCHANGE_RATE);
+            const finalTotalUsd =
+              parsedTotalUsd !== null
+                ? parseFloat(parsedTotalUsd.toFixed(2))
+                : parseFloat((numQty * finalUnitUsd).toFixed(2));
+            const finalTotalIdr = Math.round(finalTotalUsd * DEFAULT_EXCHANGE_RATE);
+            baseRec.Qty = parsedQty !== null ? parsedQty : item.Qty;
+            baseRec.UnitPriceUSD = finalUnitUsd;
+            baseRec.UnitPriceIDR = finalUnitIdr;
+            baseRec.TotalPriceUSD = finalTotalUsd;
+            baseRec.TotalPriceIDR = finalTotalIdr;
+          } else {
+            const finalUnitIdr = parsedUnitIdr !== null ? Math.round(parsedUnitIdr) : 0;
+            const finalUnitUsd = parseFloat((finalUnitIdr / DEFAULT_EXCHANGE_RATE).toFixed(2));
+            const finalTotalIdr =
+              parsedTotalIdr !== null
+                ? Math.round(parsedTotalIdr)
+                : Math.round(numQty * finalUnitIdr);
+            const finalTotalUsd = parseFloat((finalTotalIdr / DEFAULT_EXCHANGE_RATE).toFixed(2));
+            baseRec.Qty = parsedQty !== null ? parsedQty : item.Qty;
+            baseRec.UnitPriceIDR = finalUnitIdr;
+            baseRec.UnitPriceUSD = finalUnitUsd;
+            baseRec.TotalPriceIDR = finalTotalIdr;
+            baseRec.TotalPriceUSD = finalTotalUsd;
+          }
+        }
+
+        return baseRec;
+      });
 
       if (activeTab === 'PurchaseOrder') {
         const poStatus = normalizePoStatus(firstMatched?.Status);

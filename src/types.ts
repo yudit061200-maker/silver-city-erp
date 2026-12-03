@@ -144,6 +144,7 @@ export interface DocHeader {
   Project?: string;
   Priority?: string;
   NeededFor?: string;
+  PriceCurrency?: 'IDR' | 'USD';
   PurchaseBy?: string;
   Remark?: string;
   UserBy?: string;
