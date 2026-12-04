@@ -766,6 +766,8 @@ export async function saveChunkedFirestore(
     users: sanitize(storeObj.users || []),
     suppliers: sanitize(storeObj.suppliers || []),
     shipDestinations: sanitize(storeObj.shipDestinations || []),
+    requestComments: sanitize(Array.isArray(storeObj.requestComments) ? storeObj.requestComments.slice(-500) : []),
+    notifications: sanitize(Array.isArray(storeObj.notifications) ? storeObj.notifications.slice(-300) : []),
     companyHeader: sanitizedCompanyHeader,
     savedDocHeaders: sanitize(storeObj.savedDocHeaders || {}),
     customColHeaders: sanitize(storeObj.customColHeaders || {}),

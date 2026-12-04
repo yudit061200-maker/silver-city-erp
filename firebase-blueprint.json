@@ -107,6 +107,38 @@
         "data": { "type": "string" },
         "updatedAt": { "type": "number" }
       }
+    },
+    "requestComments": {
+      "title": "Material Request Comments",
+      "description": "Threaded user comments with @mentions attached to Material Requests",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "requestId": { "type": "string", "maxLength": 64 },
+        "authorUsername": { "type": "string", "maxLength": 80 },
+        "authorFullname": { "type": "string", "maxLength": 120 },
+        "authorRole": { "type": "string", "maxLength": 60 },
+        "text": { "type": "string", "maxLength": 1500 },
+        "mentions": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "createdAtISO": { "type": "string", "maxLength": 40 }
+      }
+    },
+    "notifications": {
+      "title": "User Mention Notifications",
+      "description": "Notifications sent to users when they are @mentioned in a Material Request comment",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "maxLength": 32 },
+        "targetUsername": { "type": "string", "maxLength": 80 },
+        "fromUsername": { "type": "string", "maxLength": 80 },
+        "fromFullname": { "type": "string", "maxLength": 120 },
+        "requestId": { "type": "string", "maxLength": 64 },
+        "commentId": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "createdAtISO": { "type": "string", "maxLength": 40 },
+        "read": { "type": "boolean" }
+      }
     }
   }
 }

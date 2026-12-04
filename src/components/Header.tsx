@@ -10,6 +10,8 @@ interface HeaderProps {
   itemsCount: number;
   itemsNeedingOrderCount?: number;
   onOpenReorderModal?: () => void;
+  unreadMentionCount?: number;
+  onOpenMentionNotifications?: () => void;
   isDarkMode?: boolean;
   onToggleDarkMode?: () => void;
   isFirebaseConnected?: boolean;
@@ -29,6 +31,8 @@ export const Header: React.FC<HeaderProps> = ({
   itemsCount,
   itemsNeedingOrderCount = 0,
   onOpenReorderModal,
+  unreadMentionCount = 0,
+  onOpenMentionNotifications,
   isDarkMode = false,
   onToggleDarkMode,
   isFirebaseConnected = true,
@@ -104,6 +108,31 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Action Controls */}
         <div className="flex items-center space-x-2 sm:space-x-3">
           
+
+          {/* Mention Notification Button */}
+          {onOpenMentionNotifications && (
+            <button
+              type="button"
+              onClick={onOpenMentionNotifications}
+              title={
+                unreadMentionCount > 0
+                  ? `${unreadMentionCount} notifikasi mention komentar baru`
+                  : 'Notifikasi Mention Komentar'
+              }
+              className={`relative p-2 sm:p-2.5 rounded-2xl transition shadow-xs cursor-pointer flex items-center justify-center shrink-0 ${
+                unreadMentionCount > 0
+                  ? 'bg-indigo-100 dark:bg-indigo-950/80 hover:bg-indigo-200 dark:hover:bg-indigo-900/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <i className="fa-solid fa-comment-dots text-sm sm:text-base"></i>
+              {unreadMentionCount > 0 && (
+                <span className="absolute -top-1 -right-1 bg-indigo-600 text-white font-black text-[10px] min-w-4 h-4 px-1 rounded-full flex items-center justify-center shadow-md animate-bounce">
+                  {unreadMentionCount}
+                </span>
+              )}
+            </button>
+          )}
 
           {/* Reorder Notification Bell */}
           <button

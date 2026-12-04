@@ -101,6 +101,7 @@ export const DEFAULT_COLUMN_LABELS: Record<string, string> = {
   Email: 'Email Address',
   PlaceOfDelivery: 'Ship Destination',
   Priority: 'Priority Status',
+  Comments: 'Komentar',
 };
 
 export interface UserSession {
@@ -119,6 +120,32 @@ export interface ToastItem {
   id: number;
   message: string;
   type: 'success' | 'error';
+}
+
+export interface RequestComment {
+  id: string;
+  requestId: string;
+  authorUsername: string;
+  authorFullname: string;
+  authorRole?: string;
+  text: string;
+  mentions: string[];
+  createdAt: string;
+  createdAtISO: string;
+}
+
+export interface UserNotification {
+  id: string;
+  type: 'mention';
+  targetUsername: string;
+  fromUsername: string;
+  fromFullname: string;
+  requestId: string;
+  commentId: string;
+  message: string;
+  createdAt: string;
+  createdAtISO: string;
+  read: boolean;
 }
 
 export interface CompanyHeader {
@@ -159,7 +186,7 @@ export interface DocHeader {
 export const TAB_SCHEMAS: Record<TabName, string[]> = {
   Dashboard: [],
   ItemList: ['ItemID', 'ItemName', 'Category', 'UoM', 'UnitPriceUSD', 'UnitPriceIDR', 'MinStock', 'LastStock', 'Location', 'UpdatedBy', 'Photo'],
-  MaterialRequest: ['RequestID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'Department', 'Status', 'Priority', 'Remark', 'UpdatedBy', 'Attachment'],
+  MaterialRequest: ['RequestID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'Department', 'Status', 'Priority', 'Remark', 'Comments', 'UpdatedBy', 'Attachment'],
   PurchaseOrder: ['POID', 'RequestID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'UnitPriceIDR', 'UnitPriceUSD', 'TotalPriceIDR', 'TotalPriceUSD', 'Supplier', 'PlaceOfDelivery', 'Status', 'Payment', 'Remark', 'UpdatedBy', 'Attachment'],
   MaterialReceive: ['ReceiveID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'UnitPriceUSD', 'UnitPriceIDR', 'TotalPriceUSD', 'TotalPriceIDR', 'Supplier', 'Remark', 'UpdatedBy', 'Attachment'],
   MaterialIssued: ['IssueID', 'Date', 'ItemID', 'ItemName', 'Qty', 'UoM', 'UnitPriceIDR', 'UnitPriceUSD', 'TotalPriceIDR', 'TotalPriceUSD', 'Department', 'Remark', 'UpdatedBy', 'Attachment'],

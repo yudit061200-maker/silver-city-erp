@@ -37,6 +37,8 @@ function getInitialStore() {
     users: defaultUsers,
     suppliers: [],
     shipDestinations: [],
+    requestComments: [],
+    notifications: [],
     lastUpdated: 0
   };
 }
@@ -394,6 +396,8 @@ async function startServer() {
       users: store.users !== undefined ? store.users : current.users,
       suppliers: store.suppliers !== undefined ? store.suppliers : (current.suppliers || []),
       shipDestinations: store.shipDestinations !== undefined ? store.shipDestinations : (current.shipDestinations || []),
+      requestComments: Array.isArray(store.requestComments) ? store.requestComments : (current.requestComments || []),
+      notifications: Array.isArray(store.notifications) ? store.notifications : (current.notifications || []),
       companyHeader: store.companyHeader || current.companyHeader,
       savedDocHeaders: store.savedDocHeaders || current.savedDocHeaders,
       customColHeaders: store.customColHeaders || current.customColHeaders,

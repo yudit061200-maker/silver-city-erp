@@ -6,6 +6,8 @@ import {
   ToastItem,
   CompanyHeader,
   DocHeader,
+  RequestComment,
+  UserNotification,
   TAB_SCHEMAS,
   AccessMode,
   EditableModule,
@@ -59,6 +61,9 @@ import { ExportDocumentsExcelModal } from './components/ExportDocumentsExcelModa
 import { DocumentExportType } from './utils/exportDocumentsExcel';
 import { UserPermissionsModal } from './components/UserPermissionsModal';
 import { RackQrModal, RackQrModalMode } from './components/RackQrModal';
+import { RequestCommentsModal } from './components/RequestCommentsModal';
+import { MentionNotificationsModal } from './components/MentionNotificationsModal';
+import { normalizeUsername } from './utils/mentions';
 import {
   ALL_EDITABLE_MODULES,
   buildPermissionFields,
@@ -181,6 +186,10 @@ export default function App() {
   const [users, setUsers] = useState<RecordRow[]>(initialUsers);
   const [suppliers, setSuppliers] = useState<RecordRow[]>([]);
   const [shipDestinations, setShipDestinations] = useState<RecordRow[]>([]);
+  const [requestComments, setRequestComments] = useState<RequestComment[]>([]);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [activeCommentRequestId, setActiveCommentRequestId] = useState<string | null>(null);
+  const [isMentionNotifModalOpen, setIsMentionNotifModalOpen] = useState<boolean>(false);
 
   const [companyHeader, setCompanyHeader] = useState<CompanyHeader>({
     companyName: 'PT. SILVER CITY DRILLING',
@@ -336,6 +345,9 @@ export default function App() {
   const hasPendingFirestoreUploadRef = React.useRef<boolean>(false);
   const LOCAL_BACKUP_KEY = 'sc_offline_sync_backup';
 
+  const knownNotifIdsRef = React.useRef<Set<string>>(new Set());
+  const hasInitializedNotifsRef = React.useRef<boolean>(false);
+
   const latestStoreRef = React.useRef({
     items,
     requests,
@@ -345,6 +357,8 @@ export default function App() {
     users,
     suppliers,
     shipDestinations,
+    requestComments,
+    notifications,
     companyHeader,
     savedDocHeaders,
     customColHeaders
@@ -360,11 +374,13 @@ export default function App() {
       users,
       suppliers,
       shipDestinations,
+      requestComments,
+      notifications,
       companyHeader,
       savedDocHeaders,
       customColHeaders
     };
-  }, [items, requests, purchaseOrders, receives, issued, users, suppliers, shipDestinations, companyHeader, savedDocHeaders, customColHeaders]);
+  }, [items, requests, purchaseOrders, receives, issued, users, suppliers, shipDestinations, requestComments, notifications, companyHeader, savedDocHeaders, customColHeaders]);
 
   // Purge any stale legacy localStorage ERP data on mount
   useEffect(() => {
@@ -422,6 +438,14 @@ export default function App() {
       setShipDestinations(store.shipDestinations);
       latestStoreRef.current.shipDestinations = store.shipDestinations;
     }
+    if (Array.isArray(store.requestComments)) {
+      setRequestComments(store.requestComments);
+      latestStoreRef.current.requestComments = store.requestComments;
+    }
+    if (Array.isArray(store.notifications)) {
+      setNotifications(store.notifications);
+      latestStoreRef.current.notifications = store.notifications;
+    }
     if (store.companyHeader) {
       setCompanyHeader(store.companyHeader);
       latestStoreRef.current.companyHeader = store.companyHeader;
@@ -475,6 +499,8 @@ export default function App() {
       users: latestStoreRef.current.users,
       suppliers: latestStoreRef.current.suppliers,
       shipDestinations: latestStoreRef.current.shipDestinations,
+      requestComments: latestStoreRef.current.requestComments,
+      notifications: latestStoreRef.current.notifications,
       companyHeader: latestStoreRef.current.companyHeader,
       savedDocHeaders: latestStoreRef.current.savedDocHeaders,
       customColHeaders: latestStoreRef.current.customColHeaders,
@@ -495,6 +521,8 @@ export default function App() {
       users: overrideStore?.users !== undefined ? overrideStore.users : baseStore.users,
       suppliers: overrideStore?.suppliers !== undefined ? overrideStore.suppliers : baseStore.suppliers,
       shipDestinations: overrideStore?.shipDestinations !== undefined ? overrideStore.shipDestinations : baseStore.shipDestinations,
+      requestComments: overrideStore?.requestComments !== undefined ? overrideStore.requestComments : baseStore.requestComments,
+      notifications: overrideStore?.notifications !== undefined ? overrideStore.notifications : baseStore.notifications,
       companyHeader: overrideStore?.companyHeader || baseStore.companyHeader,
       savedDocHeaders: overrideStore?.savedDocHeaders || baseStore.savedDocHeaders,
       customColHeaders: overrideStore?.customColHeaders || baseStore.customColHeaders,
@@ -841,6 +869,8 @@ export default function App() {
           users: latestStoreRef.current.users,
           suppliers: latestStoreRef.current.suppliers,
           shipDestinations: latestStoreRef.current.shipDestinations,
+          requestComments: latestStoreRef.current.requestComments,
+          notifications: latestStoreRef.current.notifications,
           companyHeader: latestStoreRef.current.companyHeader,
           savedDocHeaders: latestStoreRef.current.savedDocHeaders,
           customColHeaders: latestStoreRef.current.customColHeaders,
@@ -1013,6 +1043,8 @@ export default function App() {
           users: latestStoreRef.current.users,
           suppliers: latestStoreRef.current.suppliers,
           shipDestinations: latestStoreRef.current.shipDestinations,
+          requestComments: latestStoreRef.current.requestComments,
+          notifications: latestStoreRef.current.notifications,
           companyHeader: latestStoreRef.current.companyHeader,
           savedDocHeaders: latestStoreRef.current.savedDocHeaders,
           customColHeaders: latestStoreRef.current.customColHeaders,
@@ -1476,6 +1508,8 @@ export default function App() {
       users: newUsers,
       suppliers: newSuppliers,
       shipDestinations: newShipDestinations,
+      requestComments: latestStoreRef.current.requestComments,
+      notifications: latestStoreRef.current.notifications,
       companyHeader: latestStoreRef.current.companyHeader,
       savedDocHeaders: latestStoreRef.current.savedDocHeaders,
       customColHeaders: latestStoreRef.current.customColHeaders,
@@ -3665,6 +3699,212 @@ export default function App() {
     showToast(`${orderItems.length} items prepared in Multi-Record Material Request!`);
   };
 
+  // --- Request Comments & @Mention Notifications ---
+  const currentNormUsername = normalizeUsername(currentUser?.username);
+
+  const myMentionNotifications = React.useMemo(() => {
+    if (!currentNormUsername) return [];
+    return notifications.filter(
+      (n) => normalizeUsername(n.targetUsername) === currentNormUsername
+    );
+  }, [notifications, currentNormUsername]);
+
+  const unreadMentionCount = React.useMemo(
+    () => myMentionNotifications.filter((n) => !n.read).length,
+    [myMentionNotifications]
+  );
+
+  // Reset known notification tracking when switching accounts
+  useEffect(() => {
+    knownNotifIdsRef.current = new Set(myMentionNotifications.map((n) => n.id));
+    hasInitializedNotifsRef.current = Boolean(currentNormUsername && isFirestoreHydratedRef.current);
+  }, [currentNormUsername]);
+
+  // Show live toast immediately when another user mentions the logged-in user
+  useEffect(() => {
+    if (!currentNormUsername) return;
+    if (!hasInitializedNotifsRef.current) {
+      if (isFirestoreHydratedRef.current || notifications.length > 0) {
+        knownNotifIdsRef.current = new Set(myMentionNotifications.map((n) => n.id));
+        hasInitializedNotifsRef.current = true;
+      }
+      return;
+    }
+
+    const newlyArrived = myMentionNotifications.filter(
+      (n) => !n.read && !knownNotifIdsRef.current.has(n.id)
+    );
+    myMentionNotifications.forEach((n) => knownNotifIdsRef.current.add(n.id));
+
+    newlyArrived.slice(0, 3).forEach((n) => {
+      const preview = n.message.length > 60 ? `${n.message.slice(0, 60)}...` : n.message;
+      showToast(`${n.fromFullname || n.fromUsername} menyebut Anda di ${n.requestId}: "${preview}"`);
+    });
+  }, [myMentionNotifications, currentNormUsername, notifications.length]);
+
+  const getCommentsForRequestId = (reqId: string): RequestComment[] => {
+    const norm = String(reqId || '').trim().toLowerCase();
+    if (!norm) return [];
+    return requestComments.filter(
+      (c) => String(c.requestId || '').trim().toLowerCase() === norm
+    );
+  };
+
+  const syncCommentsAndNotifications = (
+    nextComments: RequestComment[],
+    nextNotifications: UserNotification[]
+  ) => {
+    const trimmedComments = nextComments.slice(-500);
+    const trimmedNotifications = nextNotifications.slice(-300);
+    setRequestComments(trimmedComments);
+    setNotifications(trimmedNotifications);
+    latestStoreRef.current.requestComments = trimmedComments;
+    latestStoreRef.current.notifications = trimmedNotifications;
+    hasUnsavedChangesRef.current = true;
+    pushSyncToServer(
+      {
+        requestComments: trimmedComments,
+        notifications: trimmedNotifications,
+      },
+      { debounceMs: 0 }
+    );
+  };
+
+  const handleOpenRequestComments = (reqId: string) => {
+    const cleanId = String(reqId || '').trim();
+    if (!cleanId) return;
+    setActiveCommentRequestId(cleanId);
+
+    // Automatically mark unread mentions on this Request for the current user as read
+    if (currentNormUsername) {
+      const targetNorm = cleanId.toLowerCase();
+      let changed = false;
+      const nextNotifs = latestStoreRef.current.notifications.map((n) => {
+        if (
+          !n.read &&
+          normalizeUsername(n.targetUsername) === currentNormUsername &&
+          String(n.requestId || '').trim().toLowerCase() === targetNorm
+        ) {
+          changed = true;
+          return { ...n, read: true };
+        }
+        return n;
+      });
+      if (changed) {
+        syncCommentsAndNotifications(latestStoreRef.current.requestComments, nextNotifs);
+      }
+    }
+  };
+
+  const handleAddRequestComment = (
+    reqId: string,
+    text: string,
+    mentions: string[]
+  ) => {
+    if (!currentUser) return;
+    const cleanReqId = String(reqId || '').trim();
+    const cleanText = String(text || '').trim().slice(0, 1500);
+    if (!cleanReqId || !cleanText) return;
+
+    const now = new Date();
+    const formattedAt = now.toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const commentId = `cmt_${now.getTime()}_${Math.random().toString(36).slice(2, 7)}`;
+    const authorNorm = normalizeUsername(currentUser.username);
+    const uniqueMentions = Array.from(
+      new Set((mentions || []).map((m) => normalizeUsername(m)).filter(Boolean))
+    );
+
+    const newComment: RequestComment = {
+      id: commentId,
+      requestId: cleanReqId,
+      authorUsername: currentUser.username,
+      authorFullname: currentUser.fullname || currentUser.username,
+      authorRole: currentUser.role || '',
+      text: cleanText,
+      mentions: uniqueMentions,
+      createdAt: formattedAt,
+      createdAtISO: now.toISOString(),
+    };
+
+    const newNotifs: UserNotification[] = uniqueMentions
+      .filter((targetNorm) => targetNorm !== authorNorm)
+      .map((targetNorm) => ({
+        id: `ntf_${now.getTime()}_${Math.random().toString(36).slice(2, 7)}_${targetNorm}`,
+        type: 'mention',
+        targetUsername: targetNorm,
+        fromUsername: currentUser.username,
+        fromFullname: currentUser.fullname || currentUser.username,
+        requestId: cleanReqId,
+        commentId,
+        message: cleanText.slice(0, 280),
+        createdAt: formattedAt,
+        createdAtISO: now.toISOString(),
+        read: false,
+      }));
+
+    const nextComments = [...latestStoreRef.current.requestComments, newComment];
+    const nextNotifications = [...latestStoreRef.current.notifications, ...newNotifs];
+    syncCommentsAndNotifications(nextComments, nextNotifications);
+
+    if (newNotifs.length > 0) {
+      showToast(`Komentar terkirim & notifikasi dikirim ke ${newNotifs.length} user!`);
+    } else {
+      showToast('Komentar berhasil ditambahkan!');
+    }
+  };
+
+  const handleDeleteRequestComment = (commentId: string) => {
+    const nextComments = latestStoreRef.current.requestComments.filter(
+      (c) => c.id !== commentId
+    );
+    const nextNotifications = latestStoreRef.current.notifications.filter(
+      (n) => n.commentId !== commentId
+    );
+    syncCommentsAndNotifications(nextComments, nextNotifications);
+    showToast('Komentar dihapus.');
+  };
+
+  const handleOpenMentionNotification = (notif: UserNotification) => {
+    const nextNotifs = latestStoreRef.current.notifications.map((n) =>
+      n.id === notif.id ? { ...n, read: true } : n
+    );
+    syncCommentsAndNotifications(latestStoreRef.current.requestComments, nextNotifs);
+    setIsMentionNotifModalOpen(false);
+    setActiveTab('MaterialRequest');
+    setActiveCommentRequestId(notif.requestId);
+  };
+
+  const handleMarkAllMentionsRead = () => {
+    if (!currentNormUsername) return;
+    let changed = false;
+    const nextNotifs = latestStoreRef.current.notifications.map((n) => {
+      if (!n.read && normalizeUsername(n.targetUsername) === currentNormUsername) {
+        changed = true;
+        return { ...n, read: true };
+      }
+      return n;
+    });
+    if (changed) {
+      syncCommentsAndNotifications(latestStoreRef.current.requestComments, nextNotifs);
+      showToast('Semua notifikasi mention ditandai sudah dibaca.');
+    }
+  };
+
+  const handleDeleteMentionNotification = (notifId: string) => {
+    const nextNotifs = latestStoreRef.current.notifications.filter((n) => n.id !== notifId);
+    syncCommentsAndNotifications(latestStoreRef.current.requestComments, nextNotifs);
+  };
+
+  const canDeleteAnyComment =
+    isCurrentUserSuperAdmin ||
+    String(currentUser?.role || '').trim().toLowerCase() === 'admin';
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 font-sans text-slate-800 dark:text-slate-100 antialiased selection:bg-yellow-400 selection:text-slate-900 transition-colors">
       
@@ -3729,6 +3969,8 @@ export default function App() {
             itemsCount={items.length}
             itemsNeedingOrderCount={itemsNeedingOrder.length}
             onOpenReorderModal={() => setIsReorderModalOpen(true)}
+            unreadMentionCount={unreadMentionCount}
+            onOpenMentionNotifications={() => setIsMentionNotifModalOpen(true)}
             isDarkMode={isDarkMode}
             onToggleDarkMode={toggleDarkMode}
             isFirebaseConnected={isFirebaseConnected}
@@ -4389,7 +4631,7 @@ export default function App() {
                                     : activeTab === 'PurchaseOrder'
                                     ? ['Date', 'Qty', 'Supplier', 'Payment']
                                     : getDisplayColumns()
-                                        .filter(col => col !== primaryKeyCol && col !== 'ItemName' && col !== 'Status' && col !== 'Photo' && col !== 'Location' && col !== 'UpdatedBy')
+                                        .filter(col => col !== primaryKeyCol && col !== 'ItemName' && col !== 'Status' && col !== 'Photo' && col !== 'Location' && col !== 'UpdatedBy' && col !== 'Comments')
                                         .slice(0, 4)
                                   ).map(col => {
                                     let v = row[col] !== undefined && row[col] !== null ? row[col] : '-';
@@ -4516,6 +4758,29 @@ export default function App() {
                                       <i className="fa-solid fa-file-lines text-[11px]"></i> Print
                                     </button>
                                   )}
+
+                                  {activeTab === 'MaterialRequest' && row.RequestID && (() => {
+                                    const cardComments = getCommentsForRequestId(String(row.RequestID));
+                                    const hasUnreadForMe = myMentionNotifications.some(
+                                      (n) => !n.read && String(n.requestId || '').trim().toLowerCase() === String(row.RequestID || '').trim().toLowerCase()
+                                    );
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenRequestComments(String(row.RequestID))}
+                                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+                                          hasUnreadForMe
+                                            ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-xs'
+                                            : cardComments.length > 0
+                                            ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                        }`}
+                                      >
+                                        <i className="fa-solid fa-comments text-[11px]"></i>
+                                        <span>Komentar{cardComments.length > 0 ? ` (${cardComments.length})` : ''}</span>
+                                      </button>
+                                    );
+                                  })()}
 
                                   {canEditCurrentTab && (
                                     <button
@@ -4836,6 +5101,57 @@ export default function App() {
                                                 </button>
                                               )}
                                             </div>
+                                          </td>
+                                        );
+                                      }
+
+                                      if (activeTab === 'MaterialRequest' && col === 'Comments') {
+                                        const reqIdVal = String(row.RequestID || '').trim();
+                                        const rowComments = getCommentsForRequestId(reqIdVal);
+                                        const latestComment = rowComments.length > 0 ? rowComments[rowComments.length - 1] : null;
+                                        const hasUnreadMention = myMentionNotifications.some(
+                                          (n) => !n.read && String(n.requestId || '').trim().toLowerCase() === reqIdVal.toLowerCase()
+                                        );
+                                        return (
+                                          <td key={col} className="p-2 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[180px] max-w-[240px]">
+                                            {reqIdVal ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleOpenRequestComments(reqIdVal)}
+                                                title={latestComment ? `${latestComment.authorFullname}: ${latestComment.text}` : `Tambah komentar pada ${reqIdVal}`}
+                                                className={`w-full text-left px-2.5 py-1.5 rounded-xl border transition cursor-pointer flex items-center gap-2 ${
+                                                  hasUnreadMention
+                                                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-xs'
+                                                    : rowComments.length > 0
+                                                    ? 'bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-800 dark:text-indigo-200 border-indigo-200 dark:border-indigo-800'
+                                                    : 'bg-slate-50 dark:bg-slate-800/70 hover:bg-amber-50 dark:hover:bg-amber-950/30 text-slate-500 dark:text-slate-400 hover:text-amber-800 dark:hover:text-amber-300 border-slate-200 dark:border-slate-700'
+                                                }`}
+                                              >
+                                                <span className="relative shrink-0">
+                                                  <i className={`fa-solid fa-comments text-xs ${hasUnreadMention ? 'text-amber-300' : rowComments.length > 0 ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'}`}></i>
+                                                  {hasUnreadMention && (
+                                                    <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-400 animate-ping"></span>
+                                                  )}
+                                                </span>
+                                                <div className="min-w-0 flex-grow">
+                                                  <div className="text-[11px] font-extrabold leading-tight flex items-center gap-1.5">
+                                                    <span>{rowComments.length > 0 ? `${rowComments.length} Komentar` : 'Tulis Komentar'}</span>
+                                                    {hasUnreadMention && (
+                                                      <span className="px-1.5 py-0.2 rounded bg-white/20 text-[9px] font-black uppercase">
+                                                        @Mention
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  {latestComment && (
+                                                    <div className={`text-[10px] truncate mt-0.5 ${hasUnreadMention ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                                                      {latestComment.authorFullname}: {latestComment.text}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              </button>
+                                            ) : (
+                                              <span className="text-xs text-slate-400 px-2">-</span>
+                                            )}
                                           </td>
                                         );
                                       }
@@ -5742,6 +6058,12 @@ export default function App() {
           suppliers={suppliers}
           shipDestinations={shipDestinations}
           canEdit={canEditCurrentTab}
+          requestCommentCount={getCommentsForRequestId(String(printDocHeader.RequestID || printDocId || '')).length}
+          onOpenRequestComments={
+            activeTab === 'MaterialRequest'
+              ? (reqId) => handleOpenRequestComments(reqId)
+              : undefined
+          }
           onClose={() => {
             flushPendingSync();
             setIsPrintModalOpen(false);
@@ -5907,6 +6229,39 @@ export default function App() {
           onCreateSingleRequest={handleCreateSingleRequestFromReorder}
           onCreateBatchRequest={handleCreateBatchRequestFromReorder}
           onOpenItemDetails={openItemDetails}
+        />
+      )}
+
+      {currentUser && activeCommentRequestId && (
+        <RequestCommentsModal
+          requestId={activeCommentRequestId}
+          requestRows={requests.filter(
+            (r) =>
+              String(r.RequestID || '').trim().toLowerCase() ===
+              String(activeCommentRequestId || '').trim().toLowerCase()
+          )}
+          comments={requestComments}
+          users={users}
+          currentUser={currentUser}
+          canDeleteAny={canDeleteAnyComment}
+          onClose={() => setActiveCommentRequestId(null)}
+          onAddComment={handleAddRequestComment}
+          onDeleteComment={handleDeleteRequestComment}
+          onOpenRequestForm={(reqId) => {
+            setActiveCommentRequestId(null);
+            setActiveTab('MaterialRequest');
+            openPrintModal(reqId);
+          }}
+        />
+      )}
+
+      {currentUser && isMentionNotifModalOpen && (
+        <MentionNotificationsModal
+          notifications={myMentionNotifications}
+          onClose={() => setIsMentionNotifModalOpen(false)}
+          onOpenNotification={handleOpenMentionNotification}
+          onMarkAllRead={handleMarkAllMentionsRead}
+          onDeleteNotification={handleDeleteMentionNotification}
         />
       )}
 

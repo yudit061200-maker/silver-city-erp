@@ -54,6 +54,8 @@ interface DocBlueprintModalProps {
   onClose: () => void;
   onSaveDocForm: (options?: SaveDocFormOptions) => void;
   canEdit?: boolean;
+  requestCommentCount?: number;
+  onOpenRequestComments?: (requestId: string) => void;
 }
 
 export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
@@ -74,7 +76,9 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
   shipDestinations = [],
   onClose,
   onSaveDocForm,
-  canEdit = true
+  canEdit = true,
+  requestCommentCount = 0,
+  onOpenRequestComments
 }) => {
   const effectiveEditMode = canEdit && isHeaderEditMode;
 
@@ -665,6 +669,22 @@ export const DocBlueprintModal: React.FC<DocBlueprintModalProps> = ({
                   USD ($)
                 </button>
               </div>
+            )}
+            {!isPurchaseOrder && !isMaterialReceive && !isMaterialIssued && onOpenRequestComments && (
+              <button
+                type="button"
+                onClick={() => onOpenRequestComments(String(printDocHeader.RequestID || printDocId || ''))}
+                className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition flex items-center gap-2 cursor-pointer print:hidden"
+                title="Buka kolom komentar & mention user pada Material Request ini"
+              >
+                <i className="fa-solid fa-comments"></i>
+                <span>Komentar</span>
+                {requestCommentCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-white text-indigo-700 text-[10px] font-black leading-none">
+                    {requestCommentCount}
+                  </span>
+                )}
+              </button>
             )}
             {canEdit ? (
               <button

@@ -99,6 +99,7 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
         <form onSubmit={onSave} noValidate className="flex flex-col flex-grow overflow-hidden">
           <div className="p-4 sm:p-6 space-y-5 overflow-y-auto flex-grow custom-scrollbar">
             {(TAB_SCHEMAS[activeTab] || []).map(col => {
+              if (col === 'Comments') return null;
               const val = editingRecord[col] !== undefined ? editingRecord[col] : '';
 
               if (activeTab === 'MaterialRequest' && col === 'Status') {
