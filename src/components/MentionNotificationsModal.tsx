@@ -18,6 +18,7 @@ export const MentionNotificationsModal: React.FC<MentionNotificationsModalProps>
   onDeleteNotification,
 }) => {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const [pendingDeleteNotif, setPendingDeleteNotif] = useState<UserNotification | null>(null);
 
   const sortedNotifications = useMemo(
     () =>
@@ -186,12 +187,12 @@ export const MentionNotificationsModal: React.FC<MentionNotificationsModalProps>
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onDeleteNotification(notif.id);
+                    setPendingDeleteNotif(notif);
                   }}
                   title="Hapus notifikasi"
                   className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer shrink-0 text-xs"
                 >
-                  <i className="fa-solid fa-xmark"></i>
+                  <i className="fa-solid fa-trash-can"></i>
                 </button>
               </div>
             ))
@@ -208,6 +209,71 @@ export const MentionNotificationsModal: React.FC<MentionNotificationsModalProps>
             Tutup
           </button>
         </div>
+
+        {/* Delete Notification Confirmation Overlay */}
+        {pendingDeleteNotif && (
+          <div
+            onClick={() => setPendingDeleteNotif(null)}
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 z-60"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200 dark:border-slate-800"
+            >
+              <div className="p-5 sm:p-6 space-y-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center text-lg shrink-0">
+                    <i className="fa-solid fa-triangle-exclamation"></i>
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      Hapus Notifikasi?
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Notifikasi mention ini akan dihapus dari daftar notifikasi Anda (komentar asli pada Request tetap tersimpan).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-extrabold text-slate-800 dark:text-slate-200">
+                      {pendingDeleteNotif.fromFullname || pendingDeleteNotif.fromUsername}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-black">
+                      {pendingDeleteNotif.requestId}
+                    </span>
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 line-clamp-3 whitespace-pre-wrap break-words">
+                    “{pendingDeleteNotif.message}”
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteNotif(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = pendingDeleteNotif.id;
+                      setPendingDeleteNotif(null);
+                      onDeleteNotification(targetId);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <i className="fa-solid fa-trash-can text-[11px]"></i>
+                    <span>Ya, Hapus Notifikasi</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
