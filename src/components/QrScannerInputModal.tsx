@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { RecordRow, TabName } from '../types';
-import { processFileUpload } from '../utils/fileUpload';
+import { AttachmentItem, RecordRow, TabName } from '../types';
+import {
+  getAttachmentFileMeta,
+  isImageAttachment,
+  processMultipleFileUploads,
+} from '../utils/attachments';
+import { AttachmentsModal } from './AttachmentsModal';
 import { findMatchingItems } from '../utils/search';
 import { extractRackFromQrText, groupItemsByRack } from '../utils/rackQr';
 import { ISSUED_DEPARTMENTS } from '../utils/purchaseOrder';
@@ -10,7 +15,15 @@ interface QrScannerInputModalProps {
   activeTab: TabName;
   items: RecordRow[];
   onClose: () => void;
-  onScanSuccess: (scannedItem: RecordRow, qty: number, deptOrSupplier: string, remark: string, attachment: string, attachmentName: string) => void;
+  onScanSuccess: (
+    scannedItem: RecordRow,
+    qty: number,
+    deptOrSupplier: string,
+    remark: string,
+    attachment: string,
+    attachmentName: string,
+    attachments?: AttachmentItem[]
+  ) => void;
 }
 
 export const QrScannerInputModal: React.FC<QrScannerInputModalProps> = ({
@@ -23,8 +36,9 @@ export const QrScannerInputModal: React.FC<QrScannerInputModalProps> = ({
   const [qty, setQty] = useState<number>(1);
   const [deptOrSupplier, setDeptOrSupplier] = useState<string>('');
   const [remark, setRemark] = useState<string>('');
-  const [attachment, setAttachment] = useState<string>('');
-  const [attachmentName, setAttachmentName] = useState<string>('');
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [attachmentUploadError, setAttachmentUploadError] = useState<string | null>(null);
+  const [isAttachmentsPopupOpen, setIsAttachmentsPopupOpen] = useState<boolean>(false);
   const [isScanning, setIsScanning] = useState<boolean>(true);
   const [manualCode, setManualCode] = useState<string>('');
   const [scannedMessage, setScannedMessage] = useState<string>('');
@@ -244,7 +258,15 @@ export const QrScannerInputModal: React.FC<QrScannerInputModalProps> = ({
     }
 
     stopCameraScanner();
-    onScanSuccess(selectedItem, qty, deptOrSupplier, remark, attachment, attachmentName);
+    onScanSuccess(
+      selectedItem,
+      qty,
+      deptOrSupplier,
+      remark,
+      attachments[0]?.data || '',
+      attachments[0]?.name || '',
+      attachments
+    );
   };
 
   return (
@@ -610,71 +632,88 @@ export const QrScannerInputModal: React.FC<QrScannerInputModalProps> = ({
             {/* Attachment Field */}
             <div className="sm:col-span-2">
               <label className="block text-xs font-extrabold text-slate-600 uppercase tracking-wide mb-1.5">
-                <i className="fa-solid fa-paperclip mr-1 text-slate-400"></i> Lampiran (Surat Jalan / Bukti)
+                <i className="fa-solid fa-paperclip mr-1 text-slate-400"></i> Lampiran (Surat Jalan / Bukti • Bisa Pilih Banyak)
               </label>
-              <div className="flex items-center gap-2">
+              <div className="space-y-2">
                 <input
                   type="file"
+                  multiple
                   accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar,.7z"
                   id="qr-scan-attachment"
                   className="hidden"
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      processFileUpload(file, (result, fileName) => {
-                        setAttachment(result);
-                        setAttachmentName(fileName);
+                    const files = e.target.files;
+                    if (files && files.length > 0) {
+                      setAttachmentUploadError(null);
+                      processMultipleFileUploads(files, (added, errors) => {
+                        if (errors.length > 0) setAttachmentUploadError(errors[0]);
+                        if (added.length > 0) {
+                          setAttachments((prev) => [...prev, ...added]);
+                        }
                       });
                       e.target.value = '';
                     }
                   }}
                 />
-                {attachment ? (
-                  <div className="flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-2 rounded-xl text-xs font-bold text-emerald-800 dark:text-emerald-300 w-full">
-                    <div className="flex items-center gap-2 truncate">
-                      {typeof attachment === 'string' && (attachment.startsWith('data:image/') || attachment.match(/\.(jpeg|jpg|gif|png|webp)$/i)) ? (
-                        <a href={attachment} target="_blank" rel="noreferrer" title="Click to view full image">
-                          <img
-                            src={attachment}
-                            alt="Preview"
-                            className="w-8 h-8 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700 hover:scale-105 transition shrink-0"
-                          />
-                        </a>
+                {attachments.length > 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 p-2.5 rounded-xl text-xs font-bold text-emerald-800 dark:text-emerald-300 w-full">
+                    <button
+                      type="button"
+                      onClick={() => setIsAttachmentsPopupOpen(true)}
+                      className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer hover:opacity-85 transition"
+                      title="Klik untuk membuka semua lampiran"
+                    >
+                      {isImageAttachment(attachments[0]) ? (
+                        <img
+                          src={attachments[0].data}
+                          alt={attachments[0].name}
+                          className="w-9 h-9 object-cover rounded-lg border border-emerald-300 dark:border-emerald-700 shrink-0"
+                        />
                       ) : (
-                        <i className="fa-solid fa-paperclip text-emerald-600 text-sm shrink-0"></i>
+                        <div className="w-9 h-9 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 flex items-center justify-center shrink-0">
+                          <i className={`fa-solid ${getAttachmentFileMeta(attachments[0]).icon} text-emerald-600 text-sm`}></i>
+                        </div>
                       )}
-                      <span className="truncate max-w-[180px] text-slate-800 dark:text-slate-100 font-extrabold">{attachmentName || 'Lampiran Dokumen'}</span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="min-w-0">
+                        <p className="truncate max-w-[200px] text-slate-800 dark:text-slate-100 font-extrabold">
+                          {attachments.length === 1
+                            ? attachments[0].name
+                            : `${attachments.length} File Lampiran`}
+                        </p>
+                        <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">
+                          Klik untuk lihat popup lampiran
+                        </p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <label
                         htmlFor="qr-scan-attachment"
-                        className="text-[11px] bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 px-2 py-1 rounded-lg hover:underline cursor-pointer font-bold"
+                        className="text-[11px] bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 px-2.5 py-1.5 rounded-lg hover:bg-amber-200 cursor-pointer font-extrabold flex items-center gap-1"
                       >
-                        Ganti
+                        <i className="fa-solid fa-plus text-[10px]"></i> Tambah
                       </label>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm('Apakah Anda yakin ingin menghapus lampiran ini?')) {
-                            setAttachment('');
-                            setAttachmentName('');
-                          }
-                        }}
-                        className="text-rose-500 hover:text-rose-700 bg-rose-50 dark:bg-rose-950/60 p-1.5 rounded-lg cursor-pointer transition flex items-center gap-1 font-bold text-xs"
-                        title="Hapus Lampiran"
+                        onClick={() => setIsAttachmentsPopupOpen(true)}
+                        className="text-[11px] bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 px-2.5 py-1.5 rounded-lg hover:bg-indigo-200 cursor-pointer font-extrabold flex items-center gap-1"
                       >
-                        <i className="fa-solid fa-trash-can text-xs"></i>
-                        <span>Hapus</span>
+                        <i className="fa-solid fa-folder-open text-[10px]"></i> Lihat ({attachments.length})
                       </button>
                     </div>
                   </div>
                 ) : (
                   <label
                     htmlFor="qr-scan-attachment"
-                    className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-bold cursor-pointer transition border border-slate-200 flex items-center gap-2"
+                    className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-bold cursor-pointer transition border border-slate-200 inline-flex items-center gap-2"
                   >
-                    <i className="fa-solid fa-file-arrow-up"></i> Upload Surat Jalan / Dokumen Bukti
+                    <i className="fa-solid fa-file-arrow-up"></i> Upload Surat Jalan / Bukti (Bisa Banyak File)
                   </label>
+                )}
+                {attachmentUploadError && (
+                  <p className="text-[11px] font-bold text-rose-600 flex items-center gap-1.5">
+                    <i className="fa-solid fa-circle-exclamation"></i>
+                    <span>{attachmentUploadError}</span>
+                  </p>
                 )}
               </div>
             </div>
@@ -703,6 +742,18 @@ export const QrScannerInputModal: React.FC<QrScannerInputModalProps> = ({
           </div>
         </form>
       </div>
+
+      {isAttachmentsPopupOpen && (
+        <AttachmentsModal
+          title={`Lampiran ${activeTab === 'MaterialReceive' ? 'Material Receive' : 'Material Issued'}`}
+          subtitle={selectedItem ? `${selectedItem.ItemID} • ${selectedItem.ItemName}` : 'Draft QR Scanner'}
+          attachments={attachments}
+          canEdit={true}
+          onClose={() => setIsAttachmentsPopupOpen(false)}
+          onUpdateAttachments={(next) => setAttachments(next)}
+          onError={(msg) => setAttachmentUploadError(msg)}
+        />
+      )}
     </div>
   );
 };

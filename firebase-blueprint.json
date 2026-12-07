@@ -29,7 +29,8 @@
         "Unit": { "type": "string" },
         "Priority": { "type": "string" },
         "Remark": { "type": "string" },
-        "UpdatedBy": { "type": "string" }
+        "UpdatedBy": { "type": "string" },
+        "Attachments": { "type": "array" }
       }
     },
     "pos": {
@@ -46,7 +47,8 @@
         "UnitPrice": { "type": "number" },
         "TotalPrice": { "type": "number" },
         "Status": { "type": "string" },
-        "UpdatedBy": { "type": "string" }
+        "UpdatedBy": { "type": "string" },
+        "Attachments": { "type": "array" }
       }
     },
     "receives": {
@@ -61,7 +63,8 @@
         "Qty": { "type": "number" },
         "Unit": { "type": "string" },
         "Vendor": { "type": "string" },
-        "UpdatedBy": { "type": "string" }
+        "UpdatedBy": { "type": "string" },
+        "Attachments": { "type": "array" }
       }
     },
     "issued": {
@@ -77,7 +80,8 @@
         "ItemName": { "type": "string" },
         "Qty": { "type": "number" },
         "Unit": { "type": "string" },
-        "UpdatedBy": { "type": "string" }
+        "UpdatedBy": { "type": "string" },
+        "Attachments": { "type": "array" }
       }
     },
     "users": {

@@ -15,6 +15,14 @@ import {
   resolveUserPermissions,
 } from '../utils/permissions';
 import { processFileUpload } from '../utils/fileUpload';
+import {
+  buildAttachmentFields,
+  getAttachmentFileMeta,
+  getRowAttachments,
+  isImageAttachment,
+  processMultipleFileUploads,
+} from '../utils/attachments';
+import { AttachmentsModal } from './AttachmentsModal';
 import { findMatchingItems } from '../utils/search';
 import { normalizeDateStr } from '../utils/stock';
 import {
@@ -59,6 +67,8 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
   const [focusedField, setFocusedField] = useState<'ItemID' | 'ItemName' | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
+  const [attachmentUploadError, setAttachmentUploadError] = useState<string | null>(null);
+  const [isAttachmentsPopupOpen, setIsAttachmentsPopupOpen] = useState(false);
   if (!editingRecord) return null;
 
   const isEdit = editingRowIndex !== null;
@@ -496,82 +506,120 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
               }
 
               if (col === 'Attachment') {
-                const isImage = typeof val === 'string' && (val.startsWith('data:image/') || val.match(/\.(jpeg|jpg|gif|png|webp)$/i));
+                const attachments = getRowAttachments(editingRecord);
                 return (
                   <div key={col} className="space-y-1.5">
-                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                      <i className="fa-solid fa-paperclip mr-1 text-slate-400"></i> Attachment File
-                    </label>
-                    <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-yellow-400 rounded-2xl p-3 bg-slate-50 dark:bg-slate-800/50 transition">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                        <i className="fa-solid fa-paperclip mr-1 text-slate-400"></i> Attachment Files
+                        {attachments.length > 0 && (
+                          <span className="ml-2 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-black">
+                            {attachments.length} File
+                          </span>
+                        )}
+                      </label>
+                      {attachments.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setIsAttachmentsPopupOpen(true)}
+                          className="text-[11px] font-extrabold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer flex items-center gap-1"
+                        >
+                          <i className="fa-solid fa-up-right-from-square text-[10px]"></i>
+                          <span>Lihat Semua ({attachments.length})</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-yellow-400 rounded-2xl p-3 bg-slate-50 dark:bg-slate-800/50 transition space-y-2.5">
                       <input
                         type="file"
+                        multiple
                         accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar,.7z"
                         id="single-modal-attachment"
                         className="hidden"
                         onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            processFileUpload(file, (result, fileName) => {
-                              handleSingleFieldChange({ Attachment: result, AttachmentName: fileName });
+                          const files = e.target.files;
+                          if (files && files.length > 0) {
+                            setAttachmentUploadError(null);
+                            processMultipleFileUploads(files, (added, errors) => {
+                              if (errors.length > 0) setAttachmentUploadError(errors[0]);
+                              if (added.length > 0) {
+                                const merged = [...attachments, ...added];
+                                handleSingleFieldChange(buildAttachmentFields(merged));
+                              }
                             });
                             e.target.value = '';
                           }
                         }}
                       />
-                      {val ? (
-                        <div className="flex items-center justify-between bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs">
-                          <div className="flex items-center gap-3 overflow-hidden">
-                            {isImage ? (
-                              <img src={val} alt="Attachment" className="h-10 w-10 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shrink-0" />
-                            ) : (
-                              <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                                <i className="fa-solid fa-file-lines text-base"></i>
-                              </div>
-                            )}
-                            <div className="truncate">
-                              <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                                {editingRecord.AttachmentName || 'Attached Document'}
-                              </p>
-                              <div className="flex items-center gap-2 mt-0.5">
-                                <a
-                                  href={val}
-                                  download={editingRecord.AttachmentName || 'Attachment'}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="text-[10px] text-blue-600 dark:text-blue-400 font-bold hover:underline inline-flex items-center gap-1"
+                      {attachments.length > 0 ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {attachments.map((att, attIdx) => {
+                              const attIsImage = isImageAttachment(att);
+                              const meta = getAttachmentFileMeta(att);
+                              return (
+                                <button
+                                  key={att.id}
+                                  type="button"
+                                  onClick={() => setIsAttachmentsPopupOpen(true)}
+                                  className="flex items-center gap-2.5 bg-white dark:bg-slate-900 hover:bg-amber-50/60 dark:hover:bg-slate-800 p-2 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs text-left transition cursor-pointer group"
+                                  title={`Klik untuk membuka popup lampiran (${att.name})`}
                                 >
-                                  <i className="fa-solid fa-download"></i> Unduh
-                                </a>
-                                <span className="text-slate-300 dark:text-slate-600">•</span>
-                                <label
-                                  htmlFor="single-modal-attachment"
-                                  className="text-[10px] text-amber-600 dark:text-amber-400 font-bold hover:underline cursor-pointer inline-flex items-center gap-1"
-                                >
-                                  <i className="fa-solid fa-arrows-rotate"></i> Ganti File
-                                </label>
-                              </div>
-                            </div>
+                                  {attIsImage ? (
+                                    <img
+                                      src={att.data}
+                                      alt={att.name}
+                                      className="h-9 w-9 object-cover rounded-lg border border-slate-200 dark:border-slate-700 shrink-0"
+                                    />
+                                  ) : (
+                                    <div
+                                      className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 text-sm ${meta.badgeClass}`}
+                                    >
+                                      <i className={`fa-solid ${meta.icon}`}></i>
+                                    </div>
+                                  )}
+                                  <div className="min-w-0 flex-grow">
+                                    <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                                      {att.name}
+                                    </p>
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      #{attIdx + 1} • {meta.label} • Klik untuk buka
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (window.confirm('Apakah Anda yakin ingin menghapus lampiran ini?')) {
-                                handleSingleFieldChange({ Attachment: '', AttachmentName: '' });
-                              }
-                            }}
-                            className="px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 dark:text-rose-400 rounded-xl transition cursor-pointer flex items-center gap-1 shrink-0 border border-rose-200 dark:border-rose-900"
-                            title="Hapus Lampiran"
-                          >
-                            <i className="fa-solid fa-trash-can"></i>
-                            <span>Hapus</span>
-                          </button>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <label
+                              htmlFor="single-modal-attachment"
+                              className="px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 hover:bg-amber-200 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-extrabold cursor-pointer transition inline-flex items-center gap-1.5"
+                            >
+                              <i className="fa-solid fa-plus"></i>
+                              <span>Tambah File Lagi</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setIsAttachmentsPopupOpen(true)}
+                              className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-extrabold cursor-pointer transition inline-flex items-center gap-1.5"
+                            >
+                              <i className="fa-solid fa-folder-open"></i>
+                              <span>Kelola / Hapus ({attachments.length})</span>
+                            </button>
+                          </div>
                         </div>
                       ) : (
                         <label htmlFor="single-modal-attachment" className="flex flex-col items-center justify-center py-3 cursor-pointer group">
                           <i className="fa-solid fa-cloud-arrow-up text-xl text-slate-400 group-hover:text-yellow-500 mb-1 transition"></i>
-                          <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Select attachment file</span>
-                          <span className="text-[10px] text-slate-400">PDF, Image, Word, Excel (Max 20MB)</span>
+                          <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Pilih satu atau beberapa file lampiran</span>
+                          <span className="text-[10px] text-slate-400">Foto (Auto-kompres), PDF, Word, Excel (Bisa pilih banyak)</span>
                         </label>
+                      )}
+                      {attachmentUploadError && (
+                        <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1.5 px-1">
+                          <i className="fa-solid fa-circle-exclamation"></i>
+                          <span>{attachmentUploadError}</span>
+                        </p>
                       )}
                     </div>
                   </div>
@@ -1051,6 +1099,20 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
           </div>
         </form>
       </div>
+
+      {isAttachmentsPopupOpen && (
+        <AttachmentsModal
+          title={`Lampiran ${editingRecord[primaryKeyCol] || activeTab}`}
+          subtitle={`${activeTab}${editingRecord.ItemName ? ` • ${editingRecord.ItemName}` : ''}`}
+          attachments={getRowAttachments(editingRecord)}
+          canEdit={true}
+          onClose={() => setIsAttachmentsPopupOpen(false)}
+          onUpdateAttachments={(next) => {
+            handleSingleFieldChange(buildAttachmentFields(next));
+          }}
+          onError={(msg) => setAttachmentUploadError(msg)}
+        />
+      )}
     </div>
   );
 };

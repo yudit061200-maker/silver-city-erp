@@ -531,6 +531,30 @@ async function extractMediaFromRows(
         cloned[field] = refVal;
       }
     }
+    if (Array.isArray(row.Attachments) && row.Attachments.length > 0) {
+      let arrChanged = false;
+      const nextAttachments = new Array(row.Attachments.length);
+      for (let j = 0; j < row.Attachments.length; j++) {
+        const att = row.Attachments[j];
+        if (
+          att &&
+          typeof att === 'object' &&
+          typeof att.data === 'string' &&
+          att.data.startsWith('data:') &&
+          att.data.length > MEDIA_EXTRACT_MIN_CHARS
+        ) {
+          const refVal = await extractMediaValue(att.data, pendingMediaWrites);
+          nextAttachments[j] = { ...att, data: refVal };
+          arrChanged = true;
+        } else {
+          nextAttachments[j] = att;
+        }
+      }
+      if (arrChanged) {
+        if (!cloned) cloned = { ...row };
+        cloned.Attachments = nextAttachments;
+      }
+    }
     out[i] = cloned || row;
   }
   return out;
@@ -622,6 +646,11 @@ async function hydrateMediaRefs(storeObj: any): Promise<any> {
       for (const field of MEDIA_FIELDS) {
         collectRef(row[field]);
       }
+      if (Array.isArray(row.Attachments)) {
+        for (let j = 0; j < row.Attachments.length; j++) {
+          collectRef(row.Attachments[j]?.data);
+        }
+      }
     }
   }
   if (storeObj.companyHeader && typeof storeObj.companyHeader === 'object') {
@@ -657,6 +686,26 @@ async function hydrateMediaRefs(storeObj: any): Promise<any> {
         if (typeof val === 'string' && val.startsWith(MEDIA_REF_PREFIX)) {
           if (!cloned) cloned = { ...row };
           cloned[field] = resolveRef(val);
+          changed = true;
+        }
+      }
+      if (Array.isArray(row.Attachments) && row.Attachments.length > 0) {
+        let attChanged = false;
+        const nextAttachments = row.Attachments.map((att: any) => {
+          if (
+            att &&
+            typeof att === 'object' &&
+            typeof att.data === 'string' &&
+            att.data.startsWith(MEDIA_REF_PREFIX)
+          ) {
+            attChanged = true;
+            return { ...att, data: resolveRef(att.data) };
+          }
+          return att;
+        });
+        if (attChanged) {
+          if (!cloned) cloned = { ...row };
+          cloned.Attachments = nextAttachments;
           changed = true;
         }
       }

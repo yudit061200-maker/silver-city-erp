@@ -111,6 +111,13 @@ export interface UserSession {
   email?: string;
 }
 
+export interface AttachmentItem {
+  id: string;
+  name: string;
+  data: string;
+  uploadedAt?: string;
+}
+
 export interface RecordRow {
   [key: string]: any;
   _rowIndex?: number;

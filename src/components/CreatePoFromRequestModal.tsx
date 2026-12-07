@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { RecordRow } from '../types';
+import { AttachmentItem, RecordRow } from '../types';
 import { DEFAULT_EXCHANGE_RATE, parseNumberValue } from '../utils/currency';
 import {
   PO_PAYMENT_STATUSES,
@@ -8,7 +8,8 @@ import {
   findSupplierByName,
   formatIdrPayment,
 } from '../utils/purchaseOrder';
-import { processFileUpload } from '../utils/fileUpload';
+import { processMultipleFileUploads } from '../utils/attachments';
+import { AttachmentsModal } from './AttachmentsModal';
 
 interface RequestGroup {
   requestId: string;
@@ -55,6 +56,7 @@ interface CreatePoFromRequestModalProps {
     remark: string;
     attachment: string;
     attachmentName: string;
+    attachments: AttachmentItem[];
     lines: {
       ItemID: string;
       ItemName: string;
@@ -93,8 +95,8 @@ export const CreatePoFromRequestModal: React.FC<CreatePoFromRequestModalProps> =
   const [status, setStatus] = useState<PoPaymentStatus>('No Payment Yet');
   const [manualPayment, setManualPayment] = useState<string>('');
   const [remark, setRemark] = useState<string>('');
-  const [attachment, setAttachment] = useState<string>('');
-  const [attachmentName, setAttachmentName] = useState<string>('');
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [isAttachmentsPopupOpen, setIsAttachmentsPopupOpen] = useState<boolean>(false);
   const [lines, setLines] = useState<PoDraftLine[]>([]);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
@@ -284,8 +286,9 @@ export const CreatePoFromRequestModal: React.FC<CreatePoFromRequestModalProps> =
       status,
       payment: paymentVal,
       remark: remark.trim(),
-      attachment,
-      attachmentName,
+      attachment: attachments[0]?.data || '',
+      attachmentName: attachments[0]?.name || '',
+      attachments,
       lines: selectedLines.map((l) => ({
         ItemID: l.ItemID,
         ItemName: l.ItemName,
@@ -634,41 +637,44 @@ export const CreatePoFromRequestModal: React.FC<CreatePoFromRequestModalProps> =
 
                   <div className="md:col-span-4 space-y-1.5">
                     <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                      Attachment (Opsional)
+                      Attachments (Opsional • Multi-File)
                     </label>
                     <div className="flex items-center gap-2">
-                      <label className="flex-grow px-3.5 py-2.5 border border-dashed border-slate-300 dark:border-slate-600 hover:border-amber-400 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 cursor-pointer flex items-center justify-center gap-2 transition truncate">
+                      <label className="flex-grow px-3 py-2.5 border border-dashed border-slate-300 dark:border-slate-600 hover:border-amber-400 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 cursor-pointer flex items-center justify-center gap-2 transition truncate">
                         <i className="fa-solid fa-paperclip text-amber-500"></i>
                         <span className="truncate">
-                          {attachmentName || 'Upload Lampiran PO'}
+                          {attachments.length > 0
+                            ? `+ Tambah File (${attachments.length} terlampir)`
+                            : 'Upload Lampiran PO (Bisa Banyak)'}
                         </span>
                         <input
                           type="file"
+                          multiple
                           accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar,.7z"
                           className="hidden"
                           onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) {
-                              processFileUpload(file, (result, fileName) => {
-                                setAttachment(result);
-                                setAttachmentName(fileName);
+                            const files = e.target.files;
+                            if (files && files.length > 0) {
+                              processMultipleFileUploads(files, (added, errors) => {
+                                if (errors.length > 0) setErrorMsg(errors[0]);
+                                if (added.length > 0) {
+                                  setAttachments((prev) => [...prev, ...added]);
+                                }
                               });
                               e.target.value = '';
                             }
                           }}
                         />
                       </label>
-                      {attachment && (
+                      {attachments.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setAttachment('');
-                            setAttachmentName('');
-                          }}
-                          className="px-2.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 hover:bg-rose-100 text-xs font-bold cursor-pointer"
-                          title="Hapus Lampiran"
+                          onClick={() => setIsAttachmentsPopupOpen(true)}
+                          className="px-3 py-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 text-xs font-extrabold cursor-pointer shrink-0 flex items-center gap-1.5"
+                          title="Lihat semua lampiran PO"
                         >
-                          <i className="fa-solid fa-trash-can"></i>
+                          <i className="fa-solid fa-folder-open"></i>
+                          <span>{attachments.length}</span>
                         </button>
                       )}
                     </div>
@@ -854,6 +860,18 @@ export const CreatePoFromRequestModal: React.FC<CreatePoFromRequestModalProps> =
           </div>
         </form>
       </div>
+
+      {isAttachmentsPopupOpen && (
+        <AttachmentsModal
+          title={`Lampiran ${poId || 'Purchase Order'}`}
+          subtitle={selectedRequestId ? `Ref Request: ${selectedRequestId}` : 'Draft Purchase Order'}
+          attachments={attachments}
+          canEdit={true}
+          onClose={() => setIsAttachmentsPopupOpen(false)}
+          onUpdateAttachments={(next) => setAttachments(next)}
+          onError={(msg) => setErrorMsg(msg)}
+        />
+      )}
     </div>
   );
 };

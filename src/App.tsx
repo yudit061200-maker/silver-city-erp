@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   TabName,
   UserSession,
+  AttachmentItem,
   RecordRow,
   ToastItem,
   CompanyHeader,
@@ -63,6 +64,15 @@ import { UserPermissionsModal } from './components/UserPermissionsModal';
 import { RackQrModal, RackQrModalMode } from './components/RackQrModal';
 import { RequestCommentsModal } from './components/RequestCommentsModal';
 import { MentionNotificationsModal } from './components/MentionNotificationsModal';
+import { AttachmentsModal } from './components/AttachmentsModal';
+import {
+  areAttachmentListsEqual,
+  buildAttachmentFields,
+  getAttachmentFileMeta,
+  getRowAttachments,
+  isImageAttachment,
+  processMultipleFileUploads,
+} from './utils/attachments';
 import { normalizeUsername } from './utils/mentions';
 import {
   ALL_EDITABLE_MODULES,
@@ -110,14 +120,15 @@ export const syncAttachmentsForTab = (tab: TabName, data: RecordRow[]): RecordRo
   const primaryKey = (TAB_SCHEMAS[tab] || [])[0];
   if (!primaryKey) return data;
 
-  const attachMap = new Map<string, { Attachment: string; AttachmentName: string }>();
+  const attachMap = new Map<string, AttachmentItem[]>();
   data.forEach(row => {
     const pkVal = row[primaryKey] ? String(row[primaryKey]).trim().toLowerCase() : '';
-    if (pkVal && row.Attachment) {
-      attachMap.set(pkVal, {
-        Attachment: row.Attachment,
-        AttachmentName: row.AttachmentName || ''
-      });
+    const rowAtts = getRowAttachments(row);
+    if (pkVal && rowAtts.length > 0) {
+      const existing = attachMap.get(pkVal);
+      if (!existing || rowAtts.length >= existing.length) {
+        attachMap.set(pkVal, rowAtts);
+      }
     }
   });
 
@@ -127,11 +138,16 @@ export const syncAttachmentsForTab = (tab: TabName, data: RecordRow[]): RecordRo
     const pkVal = row[primaryKey] ? String(row[primaryKey]).trim().toLowerCase() : '';
     if (pkVal && attachMap.has(pkVal)) {
       const match = attachMap.get(pkVal)!;
-      if (row.Attachment !== match.Attachment || row.AttachmentName !== match.AttachmentName) {
+      const current = getRowAttachments(row);
+      const needsSync =
+        !areAttachmentListsEqual(current, match) ||
+        !Array.isArray(row.Attachments) ||
+        row.Attachment !== (match[0]?.data || '') ||
+        row.AttachmentName !== (match[0]?.name || '');
+      if (needsSync) {
         return {
           ...row,
-          Attachment: match.Attachment,
-          AttachmentName: match.AttachmentName
+          ...buildAttachmentFields(match)
         };
       }
     }
@@ -211,6 +227,12 @@ export default function App() {
   const [isExportExcelModalOpen, setIsExportExcelModalOpen] = useState<boolean>(false);
   const [docExportExcelModalType, setDocExportExcelModalType] = useState<DocumentExportType | null>(null);
   const [isCreatePoModalOpen, setIsCreatePoModalOpen] = useState<boolean>(false);
+  const [attachmentViewerTarget, setAttachmentViewerTarget] = useState<{
+    tab: TabName;
+    primaryKey: string;
+    primaryVal: string;
+    row: RecordRow;
+  } | null>(null);
   const tableTopScrollRef = React.useRef<HTMLDivElement | null>(null);
   const tableTopScrollSpacerRef = React.useRef<HTMLDivElement | null>(null);
   const tableBodyScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -2026,27 +2048,30 @@ export default function App() {
     const primaryVal = primaryKey && row[primaryKey] ? String(row[primaryKey]).trim() : '';
 
     if (primaryKey && primaryVal) {
-      if ('Attachment' in updates || 'AttachmentName' in updates) {
-        const attachVal = updates.Attachment !== undefined ? updates.Attachment : (row.Attachment || '');
-        const attachNameVal = updates.AttachmentName !== undefined ? updates.AttachmentName : (row.AttachmentName || '');
+      if ('Attachments' in updates || 'Attachment' in updates || 'AttachmentName' in updates) {
+        const nextAtts = 'Attachments' in updates
+          ? getRowAttachments({ Attachments: updates.Attachments })
+          : getRowAttachments({
+              Attachment: updates.Attachment !== undefined ? updates.Attachment : row.Attachment,
+              AttachmentName: updates.AttachmentName !== undefined ? updates.AttachmentName : row.AttachmentName,
+            });
+        const attFields = buildAttachmentFields(nextAtts);
         currentData.forEach((r, idx) => {
           if (r[primaryKey] && String(r[primaryKey]).trim().toLowerCase() === primaryVal.toLowerCase()) {
             currentData[idx] = {
               ...currentData[idx],
-              Attachment: attachVal,
-              AttachmentName: attachNameVal
+              ...attFields
             };
           }
         });
       } else if (primaryKey in updates) {
         const existingWithAttach = currentData.find(
-          r => r[primaryKey] && String(r[primaryKey]).trim().toLowerCase() === primaryVal.toLowerCase() && r.Attachment
+          r => r[primaryKey] && String(r[primaryKey]).trim().toLowerCase() === primaryVal.toLowerCase() && getRowAttachments(r).length > 0
         );
         if (existingWithAttach) {
           currentData[targetIdx] = {
             ...currentData[targetIdx],
-            Attachment: existingWithAttach.Attachment,
-            AttachmentName: existingWithAttach.AttachmentName
+            ...buildAttachmentFields(getRowAttachments(existingWithAttach))
           };
         }
       }
@@ -2058,6 +2083,7 @@ export default function App() {
       'Role' in updates ||
       'AccessMode' in updates ||
       'EditableTabs' in updates ||
+      'Attachments' in updates ||
       'Attachment' in updates ||
       'Photo' in updates ||
       'Date' in updates ||
@@ -2507,17 +2533,16 @@ export default function App() {
       }
     }
 
-    if (primaryKey && recordToSave[primaryKey]) {
-      const attachVal = recordToSave.Attachment || '';
-      const attachNameVal = recordToSave.AttachmentName || '';
-      if (attachVal) {
+    if (primaryKey && recordToSave[primaryKey] && (TAB_SCHEMAS[activeTab] || []).includes('Attachment')) {
+      const savedAtts = getRowAttachments(recordToSave);
+      if (!isCreatingNew || savedAtts.length > 0) {
+        const attFields = buildAttachmentFields(savedAtts);
         const pkValStr = String(recordToSave[primaryKey]).trim().toLowerCase();
         currentData.forEach((r, idx) => {
           if (r[primaryKey] && String(r[primaryKey]).trim().toLowerCase() === pkValStr) {
             currentData[idx] = {
               ...currentData[idx],
-              Attachment: attachVal,
-              AttachmentName: attachNameVal
+              ...attFields
             };
           }
         });
@@ -2705,15 +2730,19 @@ export default function App() {
       const primaryVal = primaryKey && row[primaryKey] ? String(row[primaryKey]).trim() : '';
 
       if (primaryKey && primaryVal) {
-        if ('Attachment' in updates || 'AttachmentName' in updates) {
-          const attachVal = updates.Attachment !== undefined ? updates.Attachment : (row.Attachment || '');
-          const attachNameVal = updates.AttachmentName !== undefined ? updates.AttachmentName : (row.AttachmentName || '');
+        if ('Attachments' in updates || 'Attachment' in updates || 'AttachmentName' in updates) {
+          const nextAtts = 'Attachments' in updates
+            ? getRowAttachments({ Attachments: updates.Attachments })
+            : getRowAttachments({
+                Attachment: updates.Attachment !== undefined ? updates.Attachment : row.Attachment,
+                AttachmentName: updates.AttachmentName !== undefined ? updates.AttachmentName : row.AttachmentName,
+              });
+          const attFields = buildAttachmentFields(nextAtts);
           copy.forEach((r, idx) => {
             if (r[primaryKey] && String(r[primaryKey]).trim().toLowerCase() === primaryVal.toLowerCase()) {
               copy[idx] = {
                 ...copy[idx],
-                Attachment: attachVal,
-                AttachmentName: attachNameVal
+                ...attFields
               };
             }
           });
@@ -2808,6 +2837,7 @@ export default function App() {
     remark: string;
     attachment: string;
     attachmentName: string;
+    attachments?: AttachmentItem[];
     lines: {
       ItemID: string;
       ItemName: string;
@@ -2851,6 +2881,12 @@ export default function App() {
     setSavedDocHeaders(updatedDocHeaders);
     latestStoreRef.current.savedDocHeaders = updatedDocHeaders;
 
+    const poAttFields = buildAttachmentFields(
+      payload.attachments && payload.attachments.length > 0
+        ? payload.attachments
+        : getRowAttachments({ Attachment: payload.attachment, AttachmentName: payload.attachmentName })
+    );
+
     const newRows: RecordRow[] = payload.lines.map((line) => ({
       POID: payload.poId,
       RequestID: payload.requestId,
@@ -2868,8 +2904,7 @@ export default function App() {
       Status: payload.status,
       Payment: payload.status === 'No Payment Yet' ? '' : payload.payment,
       Remark: line.Remark || payload.remark,
-      Attachment: payload.attachment,
-      AttachmentName: payload.attachmentName,
+      ...poAttFields,
       ...stamp
     }));
 
@@ -2905,10 +2940,16 @@ export default function App() {
     deptOrSupplier: string,
     remark: string,
     attachment: string,
-    attachmentName: string
+    attachmentName: string,
+    attachments?: AttachmentItem[]
   ) => {
     setIsQrScannerInputOpen(false);
     if (!requireEditPermission()) return;
+
+    const incomingAttachments =
+      attachments && attachments.length > 0
+        ? attachments
+        : getRowAttachments({ Attachment: attachment, AttachmentName: attachmentName });
 
     const priceInfo = processPriceUpdates({}, {
       UnitPriceUSD: scannedItem.UnitPriceUSD || 0,
@@ -2934,9 +2975,9 @@ export default function App() {
         if (activeTab === 'MaterialReceive') updated.Supplier = deptOrSupplier;
         if (activeTab === 'MaterialIssued') updated.Department = deptOrSupplier;
         if (remark) updated.Remark = remark;
-        if (attachment) {
-          updated.Attachment = attachment;
-          updated.AttachmentName = attachmentName;
+        if (incomingAttachments.length > 0) {
+          const mergedAtts = [...getRowAttachments(prev), ...incomingAttachments];
+          Object.assign(updated, buildAttachmentFields(mergedAtts));
         }
         return updated;
       });
@@ -2960,9 +3001,9 @@ export default function App() {
           if (activeTab === 'MaterialReceive') r.Supplier = deptOrSupplier;
           if (activeTab === 'MaterialIssued') r.Department = deptOrSupplier;
           if (remark) r.Remark = remark;
-          if (attachment) {
-            r.Attachment = attachment;
-            r.AttachmentName = attachmentName;
+          if (incomingAttachments.length > 0) {
+            const mergedAtts = [...getRowAttachments(r), ...incomingAttachments];
+            Object.assign(r, buildAttachmentFields(mergedAtts));
           }
           copy[qrScanTargetRowIndex] = r;
           return copy;
@@ -3002,9 +3043,8 @@ export default function App() {
           if (activeTab === 'MaterialReceive') newRow.Supplier = deptOrSupplier;
           if (activeTab === 'MaterialIssued') newRow.Department = deptOrSupplier;
           if (remark) newRow.Remark = remark;
-          if (attachment) {
-            newRow.Attachment = attachment;
-            newRow.AttachmentName = attachmentName;
+          if (incomingAttachments.length > 0) {
+            Object.assign(newRow, buildAttachmentFields(incomingAttachments));
           }
           return [...prev, newRow];
         });
@@ -3030,8 +3070,7 @@ export default function App() {
       TotalPriceUSD: priceInfo.TotalPriceUSD,
       TotalPriceIDR: priceInfo.TotalPriceIDR,
       Remark: remark || 'Input via QR Code Scanner',
-      Attachment: attachment || '',
-      AttachmentName: attachmentName || '',
+      ...buildAttachmentFields(incomingAttachments),
       ...getEditorStamp()
     };
 
@@ -3204,7 +3243,8 @@ export default function App() {
           Priority: r.Priority || initialHeader.Priority || 'Normal',
           Remark: r.Remark || '',
           Attachment: r.Attachment,
-          AttachmentName: r.AttachmentName
+          AttachmentName: r.AttachmentName,
+          Attachments: r.Attachments
         };
       });
 
@@ -3341,13 +3381,11 @@ export default function App() {
 
       const updatedDocRecords: RecordRow[] = validDocItems.map((item, idx) => {
         const ownPriorRow = matchedDocRows[idx];
+        const attSourceRow = ownPriorRow || firstMatched;
         const baseRec: RecordRow = {
           ...docLevelDefaults,
-          ...(ownPriorRow
-            ? {
-                Attachment: ownPriorRow.Attachment,
-                AttachmentName: ownPriorRow.AttachmentName,
-              }
+          ...(attSourceRow && getRowAttachments(attSourceRow).length > 0
+            ? buildAttachmentFields(getRowAttachments(attSourceRow))
             : {}),
           ...item,
           [primaryKey]: effectiveDocId,
@@ -5295,20 +5333,43 @@ export default function App() {
                                         }
 
                                         if (col === 'Attachment') {
-                                          const isImage = typeof val === 'string' && (val.startsWith('data:image/') || val.match(/\.(jpeg|jpg|gif|png|webp)$/i));
+                                          const rowAttachments = getRowAttachments(row);
+                                          const firstAtt = rowAttachments[0];
+                                          const firstIsImg = isImageAttachment(firstAtt);
+                                          const firstMeta = getAttachmentFileMeta(firstAtt);
                                           return (
-                                            <td key={col} className="p-2.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[130px]">
-                                              {val ? (
-                                                <a
-                                                  href={val}
-                                                  download={row.AttachmentName || 'Attachment'}
-                                                  target="_blank"
-                                                  rel="noreferrer"
-                                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:underline text-[11px] font-bold border border-slate-200 dark:border-slate-700"
+                                            <td key={col} className="p-2.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[150px]">
+                                              {rowAttachments.length > 0 && firstAtt ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0] || '';
+                                                    const primaryVal = primaryKey && row[primaryKey] ? String(row[primaryKey]).trim() : '';
+                                                    setAttachmentViewerTarget({ tab: activeTab, primaryKey, primaryVal, row });
+                                                  }}
+                                                  title={`Klik untuk membuka popup ${rowAttachments.length} lampiran`}
+                                                  className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-slate-700 dark:text-slate-200 hover:text-amber-800 dark:hover:text-amber-300 text-[11px] font-bold border border-slate-200 dark:border-slate-700 transition cursor-pointer"
                                                 >
-                                                  <i className={`fa-solid ${isImage ? 'fa-image text-emerald-500' : 'fa-file-pdf text-blue-500'}`}></i>
-                                                  <span className="max-w-[110px] truncate">{row.AttachmentName || 'Dokumen'}</span>
-                                                </a>
+                                                  {firstIsImg ? (
+                                                    <img
+                                                      src={firstAtt.data}
+                                                      alt={firstAtt.name}
+                                                      className="w-6 h-6 object-cover rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
+                                                    />
+                                                  ) : (
+                                                    <i className={`fa-solid ${firstMeta.icon} ${firstMeta.colorClass}`}></i>
+                                                  )}
+                                                  <span className="max-w-[115px] truncate">
+                                                    {rowAttachments.length > 1
+                                                      ? `${rowAttachments.length} Lampiran`
+                                                      : firstAtt.name}
+                                                  </span>
+                                                  {rowAttachments.length > 1 && (
+                                                    <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-black leading-none">
+                                                      {rowAttachments.length}
+                                                    </span>
+                                                  )}
+                                                </button>
                                               ) : (
                                                 <span className="text-[10px] text-slate-400 font-semibold">-</span>
                                               )}
@@ -5775,80 +5836,84 @@ export default function App() {
                                       }
 
                                       if (col === 'Attachment') {
-                                        const isImage = typeof val === 'string' && (val.startsWith('data:image/') || val.match(/\.(jpeg|jpg|gif|png|webp)$/i));
+                                        const rowAttachments = getRowAttachments(row);
+                                        const firstAtt = rowAttachments[0];
+                                        const firstIsImg = isImageAttachment(firstAtt);
+                                        const firstMeta = getAttachmentFileMeta(firstAtt);
                                         return (
-                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[170px]">
+                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[205px]">
                                             <div className="flex items-center gap-1.5">
-                                              {val ? (
-                                                <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 rounded-xl text-[10px] font-bold shrink-0 shadow-xs">
-                                                  {isImage ? (
-                                                    <a
-                                                      href={val}
-                                                      target="_blank"
-                                                      rel="noreferrer"
-                                                      title="Klik untuk lihat gambar penuh"
-                                                      className="shrink-0"
-                                                    >
+                                              {rowAttachments.length > 0 && firstAtt ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const primaryKey = (TAB_SCHEMAS[activeTab] || [])[0] || '';
+                                                    const primaryVal = primaryKey && row[primaryKey] ? String(row[primaryKey]).trim() : '';
+                                                    setAttachmentViewerTarget({ tab: activeTab, primaryKey, primaryVal, row });
+                                                  }}
+                                                  title={`Klik untuk membuka popup semua lampiran (${rowAttachments.length} file)`}
+                                                  className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 hover:bg-amber-50/70 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 p-1 pr-2 rounded-xl text-[10px] font-bold shrink-0 shadow-xs transition cursor-pointer group"
+                                                >
+                                                  <div className="relative shrink-0">
+                                                    {firstIsImg ? (
                                                       <img
-                                                        src={val}
-                                                        alt="Preview"
-                                                        className="w-9 h-9 object-cover rounded-lg border border-slate-200 dark:border-slate-700 hover:scale-105 transition cursor-pointer shadow-2xs"
+                                                        src={firstAtt.data}
+                                                        alt={firstAtt.name}
+                                                        className="w-9 h-9 object-cover rounded-lg border border-slate-200 dark:border-slate-700 group-hover:scale-105 transition shadow-2xs"
                                                       />
-                                                    </a>
-                                                  ) : (
-                                                    <a
-                                                      href={val}
-                                                      download={row.AttachmentName || 'Attachment'}
-                                                      target="_blank"
-                                                      rel="noreferrer"
-                                                      className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 border border-blue-200 dark:border-blue-800 hover:scale-105 transition"
-                                                      title="Klik untuk unduh / buka file"
-                                                    >
-                                                      <i className="fa-solid fa-file-pdf text-sm"></i>
-                                                    </a>
-                                                  )}
-                                                  <div className="flex flex-col min-w-0 max-w-[90px]">
-                                                    <a
-                                                      href={val}
-                                                      download={row.AttachmentName || 'Attachment'}
-                                                      target="_blank"
-                                                      rel="noreferrer"
-                                                      className="hover:underline truncate text-slate-800 dark:text-slate-200 font-extrabold text-[11px]"
-                                                      title={row.AttachmentName || 'Attachment'}
-                                                    >
-                                                      {row.AttachmentName || 'Dokumen'}
-                                                    </a>
-                                                    <span className="text-[9px] text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5 font-bold">
-                                                      <i className="fa-solid fa-check text-[8px]"></i> Ter-upload
+                                                    ) : (
+                                                      <div
+                                                        className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 group-hover:scale-105 transition ${firstMeta.badgeClass}`}
+                                                      >
+                                                        <i className={`fa-solid ${firstMeta.icon} text-sm`}></i>
+                                                      </div>
+                                                    )}
+                                                    {rowAttachments.length > 1 && (
+                                                      <span className="absolute -top-1.5 -right-1.5 px-1 min-w-[17px] h-[17px] rounded-full bg-indigo-600 text-white text-[9px] font-black flex items-center justify-center border-2 border-white dark:border-slate-900 shadow-xs">
+                                                        {rowAttachments.length}
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  <div className="flex flex-col text-left min-w-0 max-w-[95px]">
+                                                    <span className="truncate text-slate-800 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 font-extrabold text-[11px]">
+                                                      {rowAttachments.length > 1
+                                                        ? `${rowAttachments.length} Lampiran`
+                                                        : firstAtt.name}
+                                                    </span>
+                                                    <span className="text-[9px] text-indigo-600 dark:text-indigo-400 flex items-center gap-0.5 font-bold">
+                                                      <i className="fa-solid fa-folder-open text-[8px]"></i> Lihat Semua
                                                     </span>
                                                   </div>
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                      if (window.confirm('Apakah Anda yakin ingin menghapus lampiran ini?')) {
-                                                        handleSheetCellChange(row, { Attachment: '', AttachmentName: '' });
-                                                        showToast('Lampiran berhasil dihapus');
-                                                      }
-                                                    }}
-                                                    className="text-rose-500 hover:text-rose-700 p-1.5 rounded-lg cursor-pointer transition hover:bg-rose-50 dark:hover:bg-rose-950/60"
-                                                    title="Hapus Lampiran"
-                                                  >
-                                                    <i className="fa-solid fa-trash-can text-xs"></i>
-                                                  </button>
-                                                </div>
+                                                </button>
                                               ) : null}
 
-                                              <label className="text-[10px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 font-bold cursor-pointer transition shrink-0 flex items-center gap-1 border border-slate-200 dark:border-slate-700">
-                                                <i className="fa-solid fa-upload text-amber-500"></i> {val ? 'Ganti' : 'Upload'}
+                                              <label
+                                                title="Upload satu atau beberapa file lampiran sekaligus"
+                                                className="text-[10px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-slate-300 font-bold cursor-pointer transition shrink-0 flex items-center gap-1 border border-slate-200 dark:border-slate-700"
+                                              >
+                                                <i className="fa-solid fa-upload text-amber-500"></i>
+                                                {rowAttachments.length > 0 ? '+ Tambah' : 'Upload'}
                                                 <input
                                                   type="file"
+                                                  multiple
                                                   accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar,.7z"
                                                   className="hidden"
                                                   onChange={(e) => {
-                                                    const file = e.target.files?.[0];
-                                                    if (file) {
-                                                      processFileUpload(file, (result, fileName) => {
-                                                        handleSheetCellChange(row, { Attachment: result, AttachmentName: fileName });
+                                                    const files = e.target.files;
+                                                    if (files && files.length > 0) {
+                                                      processMultipleFileUploads(files, (added, errors) => {
+                                                        if (errors.length > 0) {
+                                                          showToast(errors[0], 'error');
+                                                        }
+                                                        if (added.length > 0) {
+                                                          const merged = [...rowAttachments, ...added];
+                                                          handleSheetCellChange(row, buildAttachmentFields(merged));
+                                                          showToast(
+                                                            added.length === 1
+                                                              ? `Lampiran "${added[0].name}" berhasil diupload`
+                                                              : `${added.length} lampiran berhasil diupload`
+                                                          );
+                                                        }
                                                       });
                                                       e.target.value = '';
                                                     }
@@ -6264,6 +6329,68 @@ export default function App() {
           onDeleteNotification={handleDeleteMentionNotification}
         />
       )}
+
+      {currentUser && attachmentViewerTarget && (() => {
+        const targetTab = attachmentViewerTarget.tab;
+        const tabRows = getRawDataForTab(targetTab);
+        const pk = attachmentViewerTarget.primaryKey;
+        const pkLower = attachmentViewerTarget.primaryVal.toLowerCase();
+        const liveRow =
+          (pk && pkLower
+            ? tabRows.find(
+                (r) =>
+                  r[pk] &&
+                  String(r[pk]).trim().toLowerCase() === pkLower &&
+                  getRowAttachments(r).length > 0
+              ) ||
+              tabRows.find((r) => r[pk] && String(r[pk]).trim().toLowerCase() === pkLower)
+            : tabRows.find((r) => r === attachmentViewerTarget.row)) ||
+          attachmentViewerTarget.row;
+        const liveAttachments = getRowAttachments(liveRow);
+        const canEditTarget = canEditTab(targetTab, activeUserPermissions, currentUser?.username);
+
+        return (
+          <AttachmentsModal
+            title={`Lampiran ${attachmentViewerTarget.primaryVal || targetTab}`}
+            subtitle={`${targetTab}${liveRow?.ItemName ? ` • ${liveRow.ItemName}` : ''}`}
+            attachments={liveAttachments}
+            canEdit={canEditTarget}
+            onClose={() => setAttachmentViewerTarget(null)}
+            onUpdateAttachments={(next, actionMessage) => {
+              if (!canEditTarget) return;
+              const attFields = buildAttachmentFields(next);
+              const latestArr = [...getLatestArrayForTab(targetTab)];
+              const stamp = getEditorStamp();
+              let updatedAny = false;
+
+              if (pk && pkLower) {
+                for (let i = 0; i < latestArr.length; i++) {
+                  const r = latestArr[i];
+                  if (r[pk] && String(r[pk]).trim().toLowerCase() === pkLower) {
+                    latestArr[i] = { ...r, ...attFields, ...stamp };
+                    updatedAny = true;
+                  }
+                }
+              } else {
+                const idx = latestArr.findIndex((r) => r === attachmentViewerTarget.row);
+                if (idx !== -1) {
+                  latestArr[idx] = { ...latestArr[idx], ...attFields, ...stamp };
+                  updatedAny = true;
+                }
+              }
+
+              if (updatedAny) {
+                updateDataForTab(targetTab, latestArr);
+                setAttachmentViewerTarget((prev) =>
+                  prev ? { ...prev, row: { ...prev.row, ...attFields, ...stamp } } : null
+                );
+                if (actionMessage) showToast(actionMessage);
+              }
+            }}
+            onError={(msg) => showToast(msg, 'error')}
+          />
+        );
+      })()}
 
       <SpreadsheetSyncModal
         isOpen={isSpreadsheetModalOpen}
