@@ -13,6 +13,8 @@ interface AttachmentsModalProps {
   subtitle?: string;
   attachments: AttachmentItem[];
   canEdit?: boolean;
+  initialSelectedId?: string | null;
+  initialSinglePreview?: boolean;
   onClose: () => void;
   onUpdateAttachments?: (next: AttachmentItem[], actionMessage?: string) => void;
   onError?: (message: string) => void;
@@ -23,16 +25,31 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
   subtitle,
   attachments,
   canEdit = false,
+  initialSelectedId = null,
+  initialSinglePreview = false,
   onClose,
   onUpdateAttachments,
   onError,
 }) => {
-  const [selectedId, setSelectedId] = useState<string | null>(() => attachments[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    if (initialSelectedId && attachments.some((a) => a.id === initialSelectedId)) {
+      return initialSelectedId;
+    }
+    return attachments[0]?.id ?? null;
+  });
+  const [singlePreviewMode, setSinglePreviewMode] = useState<boolean>(initialSinglePreview);
   const [pendingDelete, setPendingDelete] = useState<AttachmentItem | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isZoomedImage, setIsZoomedImage] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Sync selection if initialSelectedId prop changes
+  useEffect(() => {
+    if (initialSelectedId && attachments.some((a) => a.id === initialSelectedId)) {
+      setSelectedId(initialSelectedId);
+    }
+  }, [initialSelectedId, attachments]);
 
   // Keep selectedId valid whenever attachments array changes
   useEffect(() => {
@@ -145,7 +162,10 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
 
   return (
     <div
-      onClick={onClose}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
       className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-55"
     >
       <div
@@ -192,6 +212,19 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {attachments.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setSinglePreviewMode((prev) => !prev)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border border-slate-700"
+                title={singlePreviewMode ? 'Tampilkan daftar semua lampiran' : 'Fokus tampilan penuh lampiran ini'}
+              >
+                <i className={`fa-solid ${singlePreviewMode ? 'fa-list' : 'fa-expand'} text-amber-400`}></i>
+                <span className="hidden sm:inline">
+                  {singlePreviewMode ? `Semua Lampiran (${attachments.length})` : 'Fokus Preview'}
+                </span>
+              </button>
+            )}
             {canEdit && onUpdateAttachments && (
               <>
                 <input
@@ -259,6 +292,7 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 flex-grow min-h-0 overflow-hidden">
             {/* Left Sidebar: All Uploaded Attachments List */}
+            {!singlePreviewMode && (
             <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-col max-h-56 lg:max-h-none overflow-hidden">
               <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
                 <span>Daftar Lampiran ({attachments.length})</span>
@@ -367,9 +401,10 @@ export const AttachmentsModal: React.FC<AttachmentsModalProps> = ({
                 </div>
               )}
             </div>
+            )}
 
             {/* Right Pane: Interactive Preview */}
-            <div className="lg:col-span-8 flex flex-col bg-slate-100/70 dark:bg-slate-950/60 min-h-[300px] lg:min-h-[460px] overflow-hidden">
+            <div className={`${singlePreviewMode ? 'lg:col-span-12' : 'lg:col-span-8'} flex flex-col bg-slate-100/70 dark:bg-slate-950/60 min-h-[300px] lg:min-h-[460px] overflow-hidden`}>
               {activeAttachment && (
                 <>
                   {/* Preview Toolbar */}

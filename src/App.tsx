@@ -73,7 +73,7 @@ import {
   isImageAttachment,
   processMultipleFileUploads,
 } from './utils/attachments';
-import { normalizeUsername } from './utils/mentions';
+import { formatCommentPreviewText, normalizeUsername } from './utils/mentions';
 import {
   ALL_EDITABLE_MODULES,
   buildPermissionFields,
@@ -3880,7 +3880,7 @@ export default function App() {
         fromFullname: currentUser.fullname || currentUser.username,
         requestId: cleanReqId,
         commentId,
-        message: cleanText.slice(0, 280),
+        message: formatCommentPreviewText(cleanText).slice(0, 280),
         createdAt: formattedAt,
         createdAtISO: now.toISOString(),
         read: false,
@@ -5156,7 +5156,7 @@ export default function App() {
                                               <button
                                                 type="button"
                                                 onClick={() => handleOpenRequestComments(reqIdVal)}
-                                                title={latestComment ? `${latestComment.authorFullname}: ${latestComment.text}` : `Tambah komentar pada ${reqIdVal}`}
+                                                title={latestComment ? `${latestComment.authorFullname}: ${formatCommentPreviewText(latestComment.text)}` : `Tambah komentar pada ${reqIdVal}`}
                                                 className={`w-full text-left px-2.5 py-1.5 rounded-xl border transition cursor-pointer flex items-center gap-2 ${
                                                   hasUnreadMention
                                                     ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600 shadow-xs'
@@ -5182,7 +5182,7 @@ export default function App() {
                                                   </div>
                                                   {latestComment && (
                                                     <div className={`text-[10px] truncate mt-0.5 ${hasUnreadMention ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}`}>
-                                                      {latestComment.authorFullname}: {latestComment.text}
+                                                      {latestComment.authorFullname}: {formatCommentPreviewText(latestComment.text)}
                                                     </div>
                                                   )}
                                                 </div>

@@ -1,4 +1,4 @@
-import { RecordRow } from '../types';
+import { AttachmentItem, RecordRow } from '../types';
 
 export interface MentionUserOption {
   username: string;
@@ -57,29 +57,91 @@ export const extractMentionedUsernames = (
   return Array.from(mentioned);
 };
 
+export const extractTaggedAttachments = (
+  text: string,
+  attachments: AttachmentItem[]
+): AttachmentItem[] => {
+  if (!text || !attachments.length) return [];
+  const byName = new Map<string, AttachmentItem>();
+  attachments.forEach((att) => {
+    const key = att.name.trim().toLowerCase();
+    if (key && !byName.has(key)) byName.set(key, att);
+  });
+
+  const found: AttachmentItem[] = [];
+  const seenIds = new Set<string>();
+  const regex = /#\[([^\]\r\n]+)\]/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const rawName = match[1].trim().toLowerCase();
+    const att = byName.get(rawName);
+    if (att && !seenIds.has(att.id)) {
+      seenIds.add(att.id);
+      found.push(att);
+    }
+  }
+  return found;
+};
+
+export const formatCommentPreviewText = (text: string): string => {
+  if (!text) return '';
+  return text.replace(/#\[([^\]\r\n]+)\]/g, '📎 $1');
+};
+
 export interface CommentTextSegment {
-  type: 'text' | 'mention';
+  type: 'text' | 'mention' | 'attachment';
   value: string;
   user?: MentionUserOption;
+  attachment?: AttachmentItem;
+  attachmentName?: string;
 }
 
 export const parseCommentSegments = (
   text: string,
-  userOptions: MentionUserOption[]
+  userOptions: MentionUserOption[],
+  attachments: AttachmentItem[] = []
 ): CommentTextSegment[] => {
   if (!text) return [];
   const validMap = new Map<string, MentionUserOption>();
   userOptions.forEach((u) => validMap.set(u.normalizedUsername, u));
 
+  const attachmentByName = new Map<string, AttachmentItem>();
+  attachments.forEach((att) => {
+    const key = att.name.trim().toLowerCase();
+    if (key && !attachmentByName.has(key)) {
+      attachmentByName.set(key, att);
+    }
+  });
+
   const segments: CommentTextSegment[] = [];
-  const tokenRegex = /(@[A-Za-z0-9._-]+)/g;
+  // Matches either #[Attachment Title] or @username
+  const tokenRegex = /(#\[[^\]\r\n]+\]|@[A-Za-z0-9._-]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = tokenRegex.exec(text)) !== null) {
     const start = match.index;
     const rawMatch = match[1];
-    // Trim trailing punctuation from mention token
+
+    if (rawMatch.startsWith('#[') && rawMatch.endsWith(']')) {
+      const innerName = rawMatch.slice(2, -1).trim();
+      if (innerName) {
+        if (start > lastIndex) {
+          segments.push({ type: 'text', value: text.slice(lastIndex, start) });
+        }
+        const matchedAtt = attachmentByName.get(innerName.toLowerCase());
+        segments.push({
+          type: 'attachment',
+          value: matchedAtt ? matchedAtt.name : innerName,
+          attachmentName: innerName,
+          attachment: matchedAtt,
+        });
+        lastIndex = start + rawMatch.length;
+      }
+      continue;
+    }
+
+    // Mention token (@username)
     const cleanedToken = rawMatch.replace(/[.,!?:;]+$/, '');
     const trailingPunct = rawMatch.slice(cleanedToken.length);
     const usernamePart = cleanedToken.slice(1);

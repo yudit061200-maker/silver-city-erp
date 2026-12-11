@@ -61,6 +61,28 @@ export const getRowAttachments = (row?: RecordRow | null): AttachmentItem[] => {
 };
 
 /**
+ * Collects all unique attachments uploaded across rows belonging to the same document (e.g., a Material Request).
+ */
+export const getRequestAttachments = (rows: RecordRow[]): AttachmentItem[] => {
+  const seenKeys = new Set<string>();
+  const result: AttachmentItem[] = [];
+
+  (rows || []).forEach((row) => {
+    const rowAtts = getRowAttachments(row);
+    rowAtts.forEach((att) => {
+      const dedupeKey = `${att.id}::${att.name.toLowerCase()}::${att.data.length}`;
+      const contentKey = `${att.name.toLowerCase()}::${att.data.slice(0, 64)}::${att.data.length}`;
+      if (seenKeys.has(dedupeKey) || seenKeys.has(contentKey)) return;
+      seenKeys.add(dedupeKey);
+      seenKeys.add(contentKey);
+      result.push(att);
+    });
+  });
+
+  return result;
+};
+
+/**
  * Builds canonical attachment fields for a RecordRow so both multi-attachment (`Attachments`)
  * and legacy single-attachment (`Attachment`, `AttachmentName`) fields stay in sync.
  */
