@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { DEFAULT_COLUMN_LABELS, RecordRow, TabName, TAB_SCHEMAS } from '../types';
 import { ALL_EDITABLE_MODULES, OPERATIONAL_MODULES, resolveUserPermissions } from '../utils/permissions';
 import { processFileUpload } from '../utils/fileUpload';
@@ -10,6 +10,8 @@ import {
   processMultipleFileUploads,
 } from '../utils/attachments';
 import { AttachmentsModal } from './AttachmentsModal';
+import { CategoryCombobox } from './CategoryCombobox';
+import { getExistingCategories } from '../utils/categories';
 import { findMatchingItems } from '../utils/search';
 import {
   ISSUED_DEPARTMENTS,
@@ -48,6 +50,10 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
   const [revealedPasswordRows, setRevealedPasswordRows] = useState<Record<number, boolean>>({});
   const [attachmentModalRowIdx, setAttachmentModalRowIdx] = useState<number | null>(null);
   const [attachmentUploadError, setAttachmentUploadError] = useState<string | null>(null);
+  const existingCategories = useMemo(
+    () => getExistingCategories(items, multiRows),
+    [items, multiRows]
+  );
   const isTransactionTab = ['MaterialRequest', 'PurchaseOrder', 'MaterialReceive', 'MaterialIssued'].includes(activeTab);
   return (
     <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-50 animate-fadeIn">
@@ -555,6 +561,20 @@ export const MultiRecordModal: React.FC<MultiRecordModalProps> = ({
                                 <option value="super_admin" className="dark:bg-slate-800">Super Admin</option>
                               )}
                             </select>
+                          </td>
+                        );
+                      }
+
+                      if (col === 'Category') {
+                        return (
+                          <td key={`multi-cell-${col}-${cIdx}`} className="p-2 min-w-[220px]">
+                            <CategoryCombobox
+                              value={String(val || '')}
+                              categories={existingCategories}
+                              compact={true}
+                              onChange={(nextVal) => handleMultiRowChange(idx, 'Category', nextVal)}
+                              placeholder="Pilih / ketik category..."
+                            />
                           </td>
                         );
                       }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AccessMode,
   DEFAULT_COLUMN_LABELS,
@@ -23,6 +23,8 @@ import {
   processMultipleFileUploads,
 } from '../utils/attachments';
 import { AttachmentsModal } from './AttachmentsModal';
+import { CategoryCombobox } from './CategoryCombobox';
+import { getExistingCategories } from '../utils/categories';
 import { findMatchingItems } from '../utils/search';
 import { normalizeDateStr } from '../utils/stock';
 import {
@@ -69,6 +71,7 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [attachmentUploadError, setAttachmentUploadError] = useState<string | null>(null);
   const [isAttachmentsPopupOpen, setIsAttachmentsPopupOpen] = useState(false);
+  const existingCategories = useMemo(() => getExistingCategories(items), [items]);
   if (!editingRecord) return null;
 
   const isEdit = editingRowIndex !== null;
@@ -1055,6 +1058,29 @@ export const SingleRecordModal: React.FC<SingleRecordModalProps> = ({
                         </div>
                       </div>
                     )}
+                  </div>
+                );
+              }
+
+              if (col === 'Category') {
+                return (
+                  <div key={col} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                        {DEFAULT_COLUMN_LABELS[col] || col}
+                      </label>
+                      {existingCategories.length > 0 && (
+                        <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                          {existingCategories.length} category tersedia
+                        </span>
+                      )}
+                    </div>
+                    <CategoryCombobox
+                      value={String(val || '')}
+                      categories={existingCategories}
+                      onChange={(nextVal) => handleSingleFieldChange('Category', nextVal)}
+                      placeholder="Pilih dari daftar category atau ketik baru..."
+                    />
                   </div>
                 );
               }

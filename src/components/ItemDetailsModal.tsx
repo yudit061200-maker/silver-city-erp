@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { RecordRow } from '../types';
 import { processFileUpload } from '../utils/fileUpload';
+import { getExistingCategories } from '../utils/categories';
+import { CategoryCombobox } from './CategoryCombobox';
 import {
   DEFAULT_EXCHANGE_RATE,
   convertIdrToAud,
@@ -14,6 +16,7 @@ interface ItemDetailsModalProps {
   setViewingItem: React.Dispatch<React.SetStateAction<RecordRow | null>>;
   isEditingInDetails: boolean;
   setIsEditingInDetails: React.Dispatch<React.SetStateAction<boolean>>;
+  items?: RecordRow[];
   onClose: () => void;
   onSaveInline: (e: React.FormEvent) => void;
   onOpenQr: (item: RecordRow) => void;
@@ -25,12 +28,14 @@ export const ItemDetailsModal: React.FC<ItemDetailsModalProps> = ({
   setViewingItem,
   isEditingInDetails,
   setIsEditingInDetails,
+  items = [],
   onClose,
   onSaveInline,
   onOpenQr,
   canEdit = true
 }) => {
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
+  const existingCategories = useMemo(() => getExistingCategories(items), [items]);
   if (!viewingItem) return null;
 
   return (
@@ -244,12 +249,20 @@ export const ItemDetailsModal: React.FC<ItemDetailsModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">Category</label>
-                  <input
-                    type="text"
-                    value={viewingItem.Category || ''}
-                    onChange={(e) => setViewingItem(prev => prev ? { ...prev, Category: e.target.value } : null)}
-                    className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-sm bg-slate-50 dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-yellow-400"
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-extrabold text-slate-600 dark:text-slate-300 uppercase tracking-wide">Category</label>
+                    {existingCategories.length > 0 && (
+                      <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                        {existingCategories.length} tersedia
+                      </span>
+                    )}
+                  </div>
+                  <CategoryCombobox
+                    value={String(viewingItem.Category || '')}
+                    categories={existingCategories}
+                    compact={true}
+                    onChange={(nextVal) => setViewingItem(prev => prev ? { ...prev, Category: nextVal } : null)}
+                    placeholder="Pilih atau ketik category..."
                   />
                 </div>
                 <div>

@@ -74,6 +74,8 @@ import {
   processMultipleFileUploads,
 } from './utils/attachments';
 import { formatCommentPreviewText, normalizeUsername } from './utils/mentions';
+import { getExistingCategories } from './utils/categories';
+import { CategoryCombobox } from './components/CategoryCombobox';
 import {
   ALL_EDITABLE_MODULES,
   buildPermissionFields,
@@ -308,6 +310,7 @@ export default function App() {
     : null;
   const activeUserPermissions = resolveUserPermissions(currentUserRecord, currentUser);
   const isCurrentUserSuperAdmin = canManageSuperAdmin(activeUserPermissions, currentUser?.username);
+  const existingCategories = React.useMemo(() => getExistingCategories(items), [items]);
   const canAccessUsers = canManageUsers(activeUserPermissions, currentUser?.username);
   const isAccountViewOnly = isViewOnlyAccount(activeUserPermissions, currentUser?.username);
   const canEditCurrentTab = canEditTab(activeTab, activeUserPermissions, currentUser?.username);
@@ -5982,6 +5985,21 @@ export default function App() {
                                         );
                                       }
 
+                                      if (col === 'Category') {
+                                        return (
+                                          <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[180px]">
+                                            <CategoryCombobox
+                                              value={String(val || '')}
+                                              categories={existingCategories}
+                                              tableCell={true}
+                                              onChange={(nextVal) => handleSheetCellChange(row, col, nextVal)}
+                                              onBlur={() => flushPendingSync()}
+                                              placeholder="Pilih / ketik category..."
+                                            />
+                                          </td>
+                                        );
+                                      }
+
                                       return (
                                         <td key={col} className="p-1.5 border-b border-slate-100 dark:border-slate-800 whitespace-nowrap min-w-[120px]">
                                           <input
@@ -6154,6 +6172,7 @@ export default function App() {
           setViewingItem={setViewingItem}
           isEditingInDetails={isEditingInDetails}
           setIsEditingInDetails={setIsEditingInDetails}
+          items={items}
           canEdit={canEditItemList}
           onClose={() => setIsItemDetailsModalOpen(false)}
           onSaveInline={handleSaveItemDetailsInline}
@@ -6415,6 +6434,12 @@ export default function App() {
       <datalist id="items-name-datalist">
         {items.map((i, idx) => (
           <option key={`opt-name-${i.ItemID || ''}-${idx}`} value={i.ItemName}>{i.ItemID}</option>
+        ))}
+      </datalist>
+
+      <datalist id="categories-datalist">
+        {existingCategories.map((c) => (
+          <option key={`opt-cat-${c.name}`} value={c.name}>{c.count} item</option>
         ))}
       </datalist>
 
